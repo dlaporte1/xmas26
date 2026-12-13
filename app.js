@@ -41,10 +41,10 @@ const S = {
   meta: null, metaLoaded: false,
   days: {}, ideas: {}, log: [],
   who: safeGet('xmas26-who') || '',
-  tab: safeGet('xmas26-tab') || 'plan',
-  sel: safeGet('xmas26-day') || '',
+  tab: 'plan',
+  sel: '',
   topic: 'all', fit: 'all',
-  weather: {}, weatherTried: false,
+  weather: {}, weatherStatus: 'idle',
   unsub: [], pending: false,
   map: null, mapEl: null, mapLayer: null, mapFitted: false,
 };
@@ -374,27 +374,66 @@ function mainView() {
   const main = h('main', { class: 'view' });
   if (S.tab === 'ideas') main.append(ideasView());
   else if (S.tab === 'map') main.append(mapView());
-  else if (S.tab === 'info') main.append(infoView());
+  else if (S.tab === 'info') { if (S.weatherStatus === 'failed' || S.weatherStatus === 'idle') setTimeout(loadWeather, 0); main.append(infoView()); }
   else main.append(planView());
   return main;
 }
 
 // ---------- weather ----------
 const WMO = (c) => c === 0 ? ['☀️', 'Sunny'] : c <= 2 ? ['🌤️', 'Partly cloudy'] : c === 3 ? ['☁️', 'Cloudy'] : c <= 48 ? ['🌫️', 'Fog'] : c <= 57 ? ['🌦️', 'Drizzle'] : c <= 67 ? ['🌧️', 'Rain'] : c <= 77 ? ['🌨️', 'Snow'] : c <= 82 ? ['🌧️', 'Showers'] : ['⛈️', 'Storms'];
+function nwsCode(txt) {
+  const t = (txt || '').toLowerCase();
+  if (t.includes('thunder')) return 95;
+  if (t.includes('snow')) return 71;
+  if (t.includes('shower')) return 80;
+  if (t.includes('rain')) return 61;
+  if (t.includes('drizzle')) return 51;
+  if (t.includes('fog')) return 45;
+  if (t.includes('partly') || t.includes('mostly sunny') || t.includes('mostly clear')) return 2;
+  if (t.includes('cloudy')) return 3;
+  if (t.includes('sunny') || t.includes('clear')) return 0;
+  return 2;
+}
+async function fromOpenMeteo() {
+  const url = `https://api.open-meteo.com/v1/forecast?latitude=${HOME.lat}&longitude=${HOME.lng}&daily=weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max&timezone=America%2FLos_Angeles&forecast_days=16`;
+  const r = await fetch(url);
+  if (!r.ok) throw new Error('open-meteo ' + r.status);
+  const d = (await r.json()).daily || {};
+  const out = {};
+  (d.time || []).forEach((t, i) => {
+    const max = d.temperature_2m_max && d.temperature_2m_max[i];
+    if (max == null) return;
+    out[t] = { code: (d.weather_code || d.weathercode || [])[i], max, min: d.temperature_2m_min ? d.temperature_2m_min[i] : null, pop: d.precipitation_probability_max ? d.precipitation_probability_max[i] : null };
+  });
+  return out;
+}
+async function fromNWS() {
+  // US National Weather Service: about 7 days ahead.
+  const p = await fetch(`https://api.weather.gov/points/${HOME.lat.toFixed(4)},${HOME.lng.toFixed(4)}`, { headers: { Accept: 'application/geo+json' } });
+  if (!p.ok) throw new Error('nws points ' + p.status);
+  const fUrl = (await p.json()).properties.forecast;
+  const f = await fetch(fUrl, { headers: { Accept: 'application/geo+json' } });
+  if (!f.ok) throw new Error('nws forecast ' + f.status);
+  const out = {};
+  for (const per of (await f.json()).properties.periods || []) {
+    if (!per.isDaytime) continue;
+    const date = per.startTime.slice(0, 10);
+    const tF = per.temperatureUnit === 'F' ? per.temperature : per.temperature * 9 / 5 + 32;
+    out[date] = { code: nwsCode(per.shortForecast), max: (tF - 32) * 5 / 9, min: null, pop: per.probabilityOfPrecipitation ? per.probabilityOfPrecipitation.value : null };
+  }
+  return out;
+}
 async function loadWeather() {
-  if (S.weatherTried) return;
-  S.weatherTried = true;
-  try {
-    const url = `https://api.open-meteo.com/v1/forecast?latitude=${HOME.lat}&longitude=${HOME.lng}&daily=weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max&timezone=America%2FLos_Angeles&forecast_days=16`;
-    const r = await fetch(url);
-    if (!r.ok) return;
-    const j = await r.json();
-    const d = j.daily || {};
-    (d.time || []).forEach((t, i) => {
-      S.weather[t] = { code: d.weather_code[i], max: d.temperature_2m_max[i], min: d.temperature_2m_min[i], pop: d.precipitation_probability_max ? d.precipitation_probability_max[i] : null };
-    });
-    scheduleRender();
-  } catch (e) { console.warn('weather', e); }
+  if (S.weatherStatus === 'loading' || S.weatherStatus === 'ok') return;
+  S.weatherStatus = 'loading';
+  let data = {};
+  try { data = await fromOpenMeteo(); } catch (e) { console.warn('weather (open-meteo)', e); }
+  if (!Object.keys(data).length) {
+    try { data = await fromNWS(); } catch (e) { console.warn('weather (nws)', e); }
+  }
+  S.weather = data;
+  S.weatherStatus = Object.keys(data).length ? 'ok' : 'failed';
+  scheduleRender();
 }
 function weatherText(date) {
   const w = S.weather[date];
@@ -824,8 +863,10 @@ function infoView() {
     ),
     h('section', { class: 'card' },
       h('h2', { text: '🌦️ Weather in Fremont' }),
-      haveWeather ? h('div', { class: 'wx-list' }, tripDays.map(d => { const w = weatherText(d.date); return h('p', { class: 'wx-row' }, h('span', { text: dayLabel(d.date) }), h('span', { text: w ? `${w.ic} ${w.text}` : '–' })); }))
-        : h('p', { class: 'muted', text: 'The forecast appears here about two weeks before each day.' }),
+      S.weatherStatus === 'failed' ? h('div', {}, h('p', { class: 'muted', text: "Couldn't load the forecast just now." }), h('button', { class: 'btn small', text: '🔄 Try again', onclick: () => { S.weatherStatus = 'idle'; loadWeather(); render(); } }))
+        : S.weatherStatus !== 'ok' ? h('p', { class: 'muted', text: 'Loading the forecast…' })
+        : !haveWeather ? h('p', { class: 'muted', text: 'The forecast covers the next week or two, so it will appear here closer to the visit.' })
+        : h('div', { class: 'wx-list' }, tripDays.map(d => { const w = weatherText(d.date); return h('p', { class: 'wx-row' }, h('span', { text: dayLabel(d.date) }), h('span', { class: w ? '' : 'muted', text: w ? `${w.ic} ${w.text}` : 'Forecast coming soon' })); })),
     ),
     h('section', { class: 'card' }, h('h2', { text: '🧳 Packing tips' }), h('ul', { class: 'tips' }, PACKING.map(p => h('li', { text: p })))),
     h('section', { class: 'card' },
