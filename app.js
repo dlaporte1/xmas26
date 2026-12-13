@@ -315,12 +315,17 @@ function countdownText() {
   }
   return 'Thank you for a wonderful Christmas!';
 }
+function titleLines(t) {
+  const m = t.match(/^(.*\bhost)\s+(.+)$/);
+  if (!m) return [t];
+  return [h('span', { class: 't-line', text: m[1] }), h('span', { class: 't-line nowrap', text: m[2] })];
+}
 function header() {
   return h('header', { class: 'top' },
     h('div', { class: 'snow', 'aria-hidden': 'true' }, Array.from({ length: 16 }, (_, i) => h('span', { style: `left:${(i * 61) % 100}%;animation-delay:${(i * 0.9) % 10}s;animation-duration:${9 + (i % 5) * 2}s;font-size:${9 + (i % 4) * 3}px`, text: '❄' }))),
     h('div', { class: 'top-inner' },
       h('p', { class: 'eyebrow', text: S.meta.subtitle || '' }),
-      h('h1', { class: 'title', text: S.meta.title || 'Christmas 2026' }),
+      h('h1', { class: 'title' }, ...titleLines(S.meta.title || 'Christmas 2026')),
       h('div', { class: 'top-row' },
         h('span', { class: 'count-chip', text: '🎅 ' + countdownText() }),
         h('button', { class: 'who-chip', onclick: () => { S.who = ''; render(); }, title: 'Change who is planning' }, S.who + ' ▾'),
