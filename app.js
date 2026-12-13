@@ -33,6 +33,7 @@ const PACKING = [
 ];
 const HOME = { lat: 37.5485, lng: -121.9886 }; // Fremont city centre, for weather
 const FAR_KM = 45;
+const HEAVY_IMG = new Set(['cal-academy', 'wine-livermore']); // very large photos – use the illustrated tile
 
 let fb;
 const S = {
@@ -97,6 +98,20 @@ function toast(msg, bad) {
   setTimeout(() => t.classList.add('show'), 10);
   setTimeout(() => { t.classList.remove('show'); setTimeout(() => t.remove(), 400); }, 2800);
 }
+function undoToast(msg, undo) {
+  document.querySelectorAll('.toast').forEach(x => x.remove());
+  const btn = h('button', { class: 'toast-undo', text: 'Undo' });
+  const t = h('div', { class: 'toast with-undo', role: 'status' }, h('span', { text: msg }), btn);
+  let done = false;
+  btn.addEventListener('click', () => { if (done) return; done = true; t.remove(); undo(); });
+  document.body.append(t);
+  setTimeout(() => t.classList.add('show'), 10);
+  setTimeout(() => { t.classList.remove('show'); setTimeout(() => t.remove(), 400); }, 6000);
+}
+async function saveUndo(promise, msg, undoFn) {
+  try { await promise; undoToast(msg, async () => { if (await save(undoFn(), 'Undone')) logChange('undid their last change'); }); return true; }
+  catch (e) { console.error(e); toast("Couldn't save – check your internet connection and try again.", true); return false; }
+}
 async function save(promise, okMsg) {
   try { await promise; if (okMsg) toast(okMsg); return true; }
   catch (e) { console.error(e); toast("Couldn't save – check your internet connection and try again.", true); return false; }
@@ -141,15 +156,17 @@ function dayWarnings(date, extra, extraSlot) {
   let items = planFor(date);
   if (extra) items = items.filter(i => i.id !== extra.id).concat([{ ...extra, day: date, slot: extraSlot }]);
   const out = [];
+  const warn = (text) => out.push({ text, level: 'warn' });
+  const hint = (text) => out.push({ text, level: 'hint' });
   const day = S.days[date] || {};
   const mode = modeOf(date);
   const outings = items.filter(i => !i.fixed);
   for (const i of outings) {
-    const iss = availIssue(i, date); if (iss) out.push(iss);
+    const iss = availIssue(i, date); if (iss) warn(iss);
     const bs = i.slot === 'allday' ? 'afternoon' : i.slot;
-    if (day.blocked && day.blocked[bs]) out.push(`${shortName(i)}: ${day.blocked[bs]}.`);
+    if (day.blocked && day.blocked[bs]) warn(`${shortName(i)}: ${day.blocked[bs]}.`);
     if (i.fit && !i.fit.includes(mode)) {
-      out.push(mode === 'big' ? `${shortName(i)} is a gentle outing for a big day – fine if you want an easier day.` : `${shortName(i)} is a big outing, but this is set as a${mode === 'easy' ? 'n easy' : ' home'} day.`);
+      if (mode !== 'big') hint(`${shortName(i)} is a bigger outing than a${mode === 'easy' ? 'n easy' : ' home'} day usually has.`);
     }
   }
   const placed = outings.filter(hasPos);
@@ -158,7 +175,7 @@ function dayWarnings(date, extra, extraSlot) {
     for (let b = a + 1; b < placed.length; b++) {
       const d = km(placed[a], placed[b]);
       if (d > FAR_KM) {
-        out.push(`${shortName(placed[a])} and ${shortName(placed[b])} are about ${Math.round(d / 1.609)} miles apart – a lot of driving for one day. Best grouped with nearby things on different days.`);
+        warn(`${shortName(placed[a])} and ${shortName(placed[b])} are about ${Math.round(d / 1.609)} miles apart – a lot of driving for one day. Best grouped with nearby things on different days.`);
         farDone = true; break;
       }
     }
@@ -166,9 +183,19 @@ function dayWarnings(date, extra, extraSlot) {
   const bigs = outings.filter(i => i.fit && i.fit.length === 1 && i.fit[0] === 'big');
   const slotsUsed = {};
   for (const i of bigs) { if (i.slot !== 'allday') slotsUsed[i.slot] = (slotsUsed[i.slot] || 0) + 1; }
-  if (Object.values(slotsUsed).some(n => n > 1)) out.push('Two big outings in the same part of the day – that may be a squeeze.');
-  if (outings.length > 4) out.push("That's a lot for one day with little ones – maybe move something?");
-  return [...new Set(out)];
+  if (Object.values(slotsUsed).some(n => n > 1)) warn('Two big outings in the same part of the day – that may be a squeeze.');
+  if (outings.length > 4) warn("That's a lot for one day with little ones – maybe move something?");
+  const seen = new Set();
+  return out.filter(o => !seen.has(o.text) && seen.add(o.text));
+}
+const warnsOnly = (list) => list.filter(o => o.level === 'warn');
+const hintsOnly = (list) => list.filter(o => o.level === 'hint');
+function warnBox(list, title) {
+  const w = warnsOnly(list), hs = hintsOnly(list);
+  return [
+    w.length ? h('div', { class: 'warns', role: 'note' }, h('p', { class: 'warns-title', text: '⚠️ ' + title }), h('ul', {}, w.map(o => h('li', { text: o.text })))) : null,
+    hs.length ? h('div', { class: 'hints' }, hs.map(o => h('p', { text: 'ℹ️ ' + o.text }))) : null,
+  ];
 }
 
 // ---------- rendering control ----------
@@ -203,7 +230,7 @@ function splash(text) {
 // ---------- pictures ----------
 function pic(i, cls) {
   const fallback = () => h('div', { class: `pic fallback cat-${i.cat || 'custom'} ${cls || ''}`, 'aria-hidden': 'true' }, h('span', { text: i.emoji || catOf(i).icon }));
-  const src = safeUrl(i.img);
+  const src = HEAVY_IMG.has(i.id) ? null : safeUrl(i.img);
   if (!src) return fallback();
   const img = h('img', { class: `pic ${cls || ''}`, src, alt: '', loading: 'lazy', referrerpolicy: 'no-referrer', decoding: 'async' });
   img.addEventListener('error', () => img.replaceWith(fallback()));
@@ -321,14 +348,13 @@ function titleLines(t) {
   return [h('span', { class: 't-line', text: m[1] }), h('span', { class: 't-line nowrap', text: m[2] })];
 }
 function header() {
-  return h('header', { class: 'top' },
+  return h('header', { class: 'top' + (S.tab === 'plan' ? '' : ' compact') },
     h('div', { class: 'snow', 'aria-hidden': 'true' }, Array.from({ length: 16 }, (_, i) => h('span', { style: `left:${(i * 61) % 100}%;animation-delay:${(i * 0.9) % 10}s;animation-duration:${9 + (i % 5) * 2}s;font-size:${9 + (i % 4) * 3}px`, text: '❄' }))),
     h('div', { class: 'top-inner' },
-      h('p', { class: 'eyebrow', text: S.meta.subtitle || '' }),
       h('h1', { class: 'title' }, ...titleLines(S.meta.title || 'Christmas 2026')),
       h('div', { class: 'top-row' },
         h('span', { class: 'count-chip', text: '🎅 ' + countdownText() }),
-        h('button', { class: 'who-chip', onclick: () => { S.who = ''; render(); }, title: 'Change who is planning' }, S.who + ' ▾'),
+        h('button', { class: 'who-chip', onclick: () => { S.who = ''; render(); }, title: 'Change who is planning' }, `Planning as ${S.who} ▾`),
       ),
     ),
     h('div', { class: 'lights', 'aria-hidden': 'true' }),
@@ -383,13 +409,13 @@ function planView() {
   const doors = h('div', { class: 'doors', role: 'tablist', 'aria-label': 'Days of the visit' }, days.map((d, n) => {
     const count = planFor(d.date).filter(i => !i.fixed).length;
     const m = MODES[modeOf(d.date)];
-    const warn = dayWarnings(d.date).length > 0;
+    const warn = warnsOnly(dayWarnings(d.date)).length > 0;
     const isXmas = d.date.endsWith('-12-25');
     return h('button', {
       class: 'door' + (d.date === S.sel ? ' on' : '') + (d.date === today ? ' today' : '') + (isXmas ? ' xmas' : '') + ` door-${n % 4}`,
       role: 'tab', 'aria-selected': d.date === S.sel ? 'true' : 'false',
       'aria-label': `${dayLabel(d.date, true)}, ${m.label}${count ? `, ${count} planned` : ''}${warn ? ', has a warning' : ''}`,
-      onclick: () => { S.sel = d.date; safeSet('xmas26-day', d.date); render(); },
+      onclick: () => { S.sel = d.date; safeSet('xmas26-day', d.date); safeSet('xmas26-tip', '1'); render(); },
     },
       h('span', { class: 'door-mode', title: m.label, text: m.icon }),
       warn ? h('span', { class: 'door-warn', text: '!' }) : null,
@@ -398,7 +424,11 @@ function planView() {
       h('span', { class: 'door-dots', text: count ? '●'.repeat(Math.min(count, 4)) : ' ' }),
     );
   }));
-  return h('div', { class: 'stack' }, doors, S.sel ? dayPanel(S.days[S.sel]) : null);
+  const tip = safeGet('xmas26-tip') ? null : h('div', { class: 'tip', role: 'note' },
+    h('p', {}, h('strong', { text: '👋 How it works: ' }), 'tap a date door to see that day, then tap + Add in the morning, afternoon or evening to plan something. Everyone sees changes straight away.'),
+    h('button', { class: 'btn small', text: 'Got it', onclick: () => { safeSet('xmas26-tip', '1'); render(); } }));
+  const legend = h('p', { class: 'legend-line' }, '🚀 Big · 🌿 Easy · 🏠 Home · ', h('span', { class: 'lg-dot', text: '●' }), ' planned · ', h('span', { class: 'lg-warn', text: '!' }), ' check this day');
+  return h('div', { class: 'stack' }, tip, doors, legend, S.sel ? dayPanel(S.days[S.sel]) : null);
 }
 
 function dayPanel(d) {
@@ -411,16 +441,16 @@ function dayPanel(d) {
     h('div', { class: 'day-head' },
       h('div', {},
         h('h2', { class: 'day-date', text: dayLabel(d.date, true) }),
-        d.title ? h('p', { class: 'day-title', text: d.title }) : null,
+        h('p', { class: 'day-title', text: (() => { const n = items.filter(i => !i.fixed).length; return n ? `${n} thing${n > 1 ? 's' : ''} planned` : (items.length ? 'Nothing else planned yet' : 'Nothing planned yet'); })() }),
       ),
       wx ? h('span', { class: 'weather', title: wx.word + ' in Fremont' }, h('span', { class: 'wx-ic', text: wx.ic }), ' ' + wx.text) : null,
     ),
     h('div', { class: 'seg', role: 'group', 'aria-label': 'Type of day' }, Object.entries(MODES).map(([k, m]) => h('button', {
       class: 'seg-btn' + (mode === k ? ' on' : ''), 'aria-pressed': mode === k ? 'true' : 'false',
-      onclick: () => { if (mode === k) return; save(fb.set(`days/${d.date}`, { mode: k })); logChange(`set ${dayLabel(d.date)} to a ${m.label.toLowerCase()}`); },
+      onclick: () => { if (mode === k) return; const prev = mode; saveUndo(fb.set(`days/${d.date}`, { mode: k }), `${dayLabel(d.date)} is now a ${m.label.toLowerCase()}`, () => fb.set(`days/${d.date}`, { mode: prev })); logChange(`set ${dayLabel(d.date)} to a ${m.label.toLowerCase()}`); },
     }, `${m.icon} ${m.label}`))),
     d.note ? h('p', { class: 'day-note', text: '📝 ' + d.note }) : null,
-    warns.length ? h('div', { class: 'warns', role: 'note' }, h('p', { class: 'warns-title', text: '⚠️ Worth a look' }), h('ul', {}, warns.map(w => h('li', { text: w })))) : null,
+    warnBox(warns, 'Worth a look'),
     allday.length ? slotBlock(d, 'allday', allday) : null,
     SLOT_KEYS.map(s => slotBlock(d, s, items.filter(i => i.slot === s))),
     h('div', { class: 'day-actions' },
@@ -432,13 +462,13 @@ function dayPanel(d) {
 function slotBlock(d, slot, items) {
   const s = SLOTS[slot];
   const blocked = d.blocked && d.blocked[slot];
-  return h('div', { class: 'slot' },
-    h('h3', { class: 'slot-title' }, h('span', { text: s.icon }), ' ', s.label.toUpperCase()),
+  return h('div', { class: 'slot' + (items.length ? '' : ' empty-slot') },
+    h('div', { class: 'slot-head' },
+      h('h3', { class: 'slot-title' }, h('span', { text: s.icon }), ' ', s.label.toUpperCase()),
+      slot !== 'allday' ? h('button', { class: 'add-pill' + (blocked ? ' quiet' : ''), onclick: () => pickIdeaSheet(d.date, slot), 'aria-label': `Add something for the ${s.label.toLowerCase()}` }, '+ Add') : null,
+    ),
+    blocked && !items.length ? h('p', { class: 'slot-note', text: blocked }) : null,
     items.map(i => planItem(i)),
-    slot !== 'allday' && !(blocked && items.length) ? h('button', {
-      class: 'add-slot' + (blocked ? ' muted-add' : ''),
-      onclick: () => pickIdeaSheet(d.date, slot),
-    }, blocked ? `${blocked} · + Add anyway` : `+ Add something for the ${s.label.toLowerCase()}`) : null,
   );
 }
 
@@ -510,9 +540,9 @@ function detailSheet(i0) {
         i.day ? h('button', {
           class: 'btn ghost wide', text: 'Remove from the plan',
           onclick: async () => {
-            const from = i.day;
+            const from = i.day, fromSlot = i.slot;
             closeSheet();
-            if (await save(fb.update(`ideas/${i.id}`, { day: '' }), 'Removed from the plan')) logChange(`removed “${i.name}” from ${dayLabel(from)}`);
+            if (await saveUndo(fb.update(`ideas/${i.id}`, { day: '' }), 'Removed from the plan', () => fb.update(`ideas/${i.id}`, { day: from, slot: fromSlot }))) logChange(`removed “${i.name}” from ${dayLabel(from)}`);
           },
         }) : null,
         i.cat === 'custom' ? h('button', {
@@ -550,13 +580,13 @@ function addSheet(i0, presetDay, presetSlot) {
       h('div', { class: 'seg seg4' }, ['morning', 'afternoon', 'evening', 'allday'].map(s => h('button', {
         class: 'seg-btn' + (slot === s ? ' on' : ''), 'aria-pressed': slot === s ? 'true' : 'false', onclick: () => { slot = s; fill(); },
       }, `${SLOTS[s].icon} ${SLOTS[s].label}`))),
-      warns.length ? h('div', { class: 'warns' }, h('p', { class: 'warns-title', text: '⚠️ Before you add it' }), h('ul', {}, warns.map(w => h('li', { text: w })))) : h('p', { class: 'ok-note', text: '✓ Fits nicely with the rest of that day.' }),
+      warnsOnly(warns).length ? warnBox(warns, 'Before you add it') : [h('p', { class: 'ok-note', text: '✓ Fits nicely with the rest of that day.' }), warnBox(warns, '')[1]],
       h('button', {
         class: 'btn primary wide', text: `Add to ${dayLabel(day)} · ${SLOTS[slot].label}`,
         onclick: async () => {
           closeSheet();
-          const moved = !!i.day;
-          if (await save(fb.update(`ideas/${i.id}`, { day, slot }), `Added to ${dayLabel(day)}`)) {
+          const moved = !!i.day, prevDay = i.day || '', prevSlot = i.slot || 'morning';
+          if (await saveUndo(fb.update(`ideas/${i.id}`, { day, slot }), `${moved ? 'Moved' : 'Added'} to ${dayLabel(day)}`, () => fb.update(`ideas/${i.id}`, { day: prevDay, slot: prevSlot }))) {
             logChange(moved ? `moved “${i.name}” to ${dayLabel(day)} (${SLOTS[slot].label.toLowerCase()})` : `added “${i.name}” to ${dayLabel(day)} (${SLOTS[slot].label.toLowerCase()})`);
             S.sel = day; safeSet('xmas26-day', day);
             if (S.tab !== 'plan') { S.tab = 'plan'; safeSet('xmas26-tab', 'plan'); render(); window.scrollTo({ top: 0 }); }
@@ -586,7 +616,7 @@ function pickIdeaSheet(date, slot) {
           h('span', { class: 'pi-body' },
             h('span', { class: 'pi-name', text: i.name }),
             h('span', { class: 'pi-meta', text: [i.suggest === date ? '⭐ Suggested for this day' : null, i.drive ? '🚗 ' + i.drive : null].filter(Boolean).join(' · ') }),
-            w.length ? h('span', { class: 'pi-warn', text: '⚠️ ' + w[0] }) : null,
+            warnsOnly(w).length ? h('span', { class: 'pi-warn', text: '⚠️ ' + warnsOnly(w)[0].text }) : null,
           ));
       })) : h('p', { class: 'empty', text: 'Nothing matches – try "Any day" or "All topics".' }),
       h('button', { class: 'btn ghost wide', text: '✏️ Create your own idea instead', onclick: () => newIdeaSheet(date, slot) }),
