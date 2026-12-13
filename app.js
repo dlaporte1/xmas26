@@ -266,7 +266,6 @@ function planFilePicker(onDone, label) {
       try {
         const plan = await readPlanFile(f);
         await fb.replaceAll(plan);
-        logChange('loaded the starting plan');
         status.textContent = 'Done!';
         if (onDone) onDone();
       } catch (e) {
