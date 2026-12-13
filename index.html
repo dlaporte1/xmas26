@@ -141,6 +141,20 @@
   .legend-line { font-size: .78rem; color: var(--muted); text-align: center; margin: -4px 0 0; }
   .lg-dot { color: var(--berry); }
   .lg-warn { background: var(--gold); color: var(--berry-dk); font-weight: 900; border-radius: 50%; display: inline-block; width: 15px; height: 15px; line-height: 15px; text-align: center; font-size: .7rem; }
+  .today { background: linear-gradient(160deg, var(--pine) 0%, #0B4430 100%); color: #fff; border-radius: var(--radius); padding: 14px; box-shadow: var(--shadow); border: 2px solid var(--gold); display: flex; flex-direction: column; gap: 10px; }
+  .today-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+  .today-label { margin: 0; font-family: var(--head); font-weight: 800; font-size: 1.15rem; color: var(--gold); }
+  .today-wx { font-size: .85rem; font-weight: 700; white-space: nowrap; }
+  .today-item { display: flex; gap: 12px; align-items: center; width: 100%; text-align: left; background: #fff; color: var(--ink); border: 0; border-radius: 14px; padding: 8px; cursor: pointer; }
+  .today-when { font-size: .75rem; font-weight: 800; letter-spacing: .06em; text-transform: uppercase; color: var(--pine); }
+  .today-next { display: flex; flex-direction: column; gap: 8px; }
+  .today-actions { display: flex; gap: 8px; }
+  .today-actions .btn { flex: 1; }
+  .today .btn:not(.primary) { background: #fff; border-color: #fff; color: var(--pine); }
+  .today .btn.primary { background: var(--gold); border-color: var(--gold); color: var(--berry-dk); box-shadow: none; }
+  .today-empty { margin: 0; font-weight: 700; }
+  .today-later { margin: 0; font-size: .9rem; color: #E3F1EA; }
+  .today-later strong { color: #fff; }
   .tip { background: #fff; border: 2px solid var(--gold); border-radius: 16px; padding: 10px 12px; display: flex; flex-direction: column; gap: 8px; align-items: flex-start; box-shadow: var(--shadow); }
   .tip p { margin: 0; }
   .toast.with-undo { display: flex; align-items: center; gap: 12px; padding: 8px 8px 8px 16px; }

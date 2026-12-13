@@ -83,7 +83,10 @@ function dayLabel(date, long) {
   return `${wd} ${dt.getUTCDate()} ${mo}`;
 }
 function weekday(date) { return parts(date).getUTCDay(); }
-function todayLA() { return new Date().toLocaleDateString('en-CA', { timeZone: 'America/Los_Angeles' }); }
+const TEST_DAY = (() => { try { const v = new URLSearchParams(location.search).get('today'); return /^\d{4}-\d{2}-\d{2}$/.test(v || '') ? v : null; } catch { return null; } })();
+function todayLA() { return TEST_DAY || new Date().toLocaleDateString('en-CA', { timeZone: 'America/Los_Angeles' }); }
+function hourLA() { const v = new URLSearchParams(location.search).get('hour'); return v ? Number(v) : Number(new Date().toLocaleString('en-US', { timeZone: 'America/Los_Angeles', hour: 'numeric', hour12: false })); }
+function currentSlotOrder() { const hr = hourLA(); return hr < 12 ? 1 : hr < 17 ? 2 : 3; }
 function sortedDays() { return Object.values(S.days).sort((a, b) => a.date.localeCompare(b.date)); }
 function planFor(date) {
   return Object.values(S.ideas).filter(i => i.day === date)
@@ -428,7 +431,49 @@ function planView() {
     h('p', {}, h('strong', { text: '👋 How it works: ' }), 'tap a date door to see that day, then tap + Add in the morning, afternoon or evening to plan something. Everyone sees changes straight away.'),
     h('button', { class: 'btn small', text: 'Got it', onclick: () => { safeSet('xmas26-tip', '1'); render(); } }));
   const legend = h('p', { class: 'legend-line' }, '🚀 Big · 🌿 Easy · 🏠 Home · ', h('span', { class: 'lg-dot', text: '●' }), ' planned · ', h('span', { class: 'lg-warn', text: '!' }), ' check this day');
-  return h('div', { class: 'stack' }, tip, doors, legend, S.sel ? dayPanel(S.days[S.sel]) : null);
+  return h('div', { class: 'stack' }, todayCard(), tip, doors, legend, S.sel ? dayPanel(S.days[S.sel]) : null);
+}
+
+// During the visit: what's next today, with one-tap directions.
+function todayCard() {
+  const t = todayLA();
+  if (!S.days[t]) return null;
+  const cur = currentSlotOrder();
+  const items = planFor(t);
+  const upcoming = items.filter(i => (SLOTS[i.slot] || SLOTS.allday).order === 0 || (SLOTS[i.slot] || SLOTS.allday).order >= cur);
+  const next = upcoming[0];
+  const later = upcoming.slice(1);
+  const days = sortedDays();
+  const idx = days.findIndex(d => d.date === t);
+  const tomorrow = days[idx + 1];
+  const tmrItems = tomorrow ? planFor(tomorrow.date) : [];
+  const dir = next && next.mapq ? `https://www.google.com/maps/dir/?api=1&destination=${encodeURIComponent(next.mapq)}` : null;
+  const w = weatherText(t);
+  return h('section', { class: 'today', 'aria-label': 'Today' },
+    h('div', { class: 'today-head' },
+      h('p', { class: 'today-label', text: `📍 Today · ${dayLabel(t, true)}` }),
+      w ? h('span', { class: 'today-wx', text: `${w.ic} ${w.text.split(' · ')[0]}` }) : null,
+    ),
+    next ? h('div', { class: 'today-next' },
+      h('button', { class: 'today-item', onclick: () => detailSheet(next) },
+        pic(next, 'thumb'),
+        h('span', { class: 'pi-body' },
+          h('span', { class: 'today-when', text: `Next up · ${(SLOTS[next.slot] || SLOTS.allday).label}` }),
+          h('span', { class: 'pi-name', text: next.name }),
+          next.when ? h('span', { class: 'pi-meta', text: next.when }) : null,
+        ),
+      ),
+      h('div', { class: 'today-actions' },
+        dir ? h('a', { class: 'btn primary', href: dir, target: '_blank', rel: 'noopener', text: '🧭 Directions' }) : null,
+        safeUrl(next.url) ? h('a', { class: 'btn', href: next.url, target: '_blank', rel: 'noopener', text: '🌐 Website' }) : null,
+      ),
+    ) : h('div', { class: 'today-next' },
+      h('p', { class: 'today-empty', text: items.length ? 'Nothing else planned for today – enjoy the rest of the day!' : 'Nothing planned for today yet.' }),
+      h('button', { class: 'btn', text: '+ Plan something for today', onclick: () => pickIdeaSheet(t, ['morning', 'afternoon', 'evening'][cur - 1]) }),
+    ),
+    later.length ? h('p', { class: 'today-later' }, h('strong', { text: 'Later today: ' }), later.map(i => `${(SLOTS[i.slot] || SLOTS.allday).icon} ${shortName(i)}`).join(' · ')) : null,
+    tomorrow ? h('p', { class: 'today-later' }, h('strong', { text: 'Tomorrow: ' }), tmrItems.length ? tmrItems.map(i => shortName(i)).join(' · ') : 'nothing planned yet') : null,
+  );
 }
 
 function dayPanel(d) {
