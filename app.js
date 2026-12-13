@@ -1,5 +1,5 @@
-// Christmas 2026 itinerary – app logic.
-// All personal content lives in Firebase (behind the family PIN), not in this file.
+// Christmas 2026 itinerary – app logic (advent-calendar layout).
+// All personal content lives in Firebase behind the family PIN, not in this file.
 
 const SLOTS = {
   allday: { label: 'All day', icon: '📅', order: 0 },
@@ -7,33 +7,32 @@ const SLOTS = {
   afternoon: { label: 'Afternoon', icon: '☀️', order: 2 },
   evening: { label: 'Evening', icon: '🌙', order: 3 },
 };
+const SLOT_KEYS = ['morning', 'afternoon', 'evening'];
 const MODES = {
-  big: { label: 'Big day', icon: '🚀' },
-  easy: { label: 'Easy day', icon: '🌿' },
-  home: { label: 'At home', icon: '🏠' },
+  big: { label: 'Big day', short: 'Big', icon: '🚀' },
+  easy: { label: 'Easy day', short: 'Easy', icon: '🌿' },
+  home: { label: 'Home day', short: 'Home', icon: '🏠' },
 };
 const CATS = {
   trains: { label: 'Trains', icon: '🚂' },
-  lights: { label: 'Christmas lights', icon: '✨' },
+  lights: { label: 'Lights', icon: '✨' },
   sf: { label: 'San Francisco', icon: '🌉' },
-  wine: { label: 'Wine country', icon: '🍷' },
+  wine: { label: 'Wine', icon: '🍷' },
   views: { label: 'Views & nature', icon: '🌲' },
   kids: { label: 'Kids & museums', icon: '🧸' },
   local: { label: 'Close to home', icon: '🏡' },
   custom: { label: 'Family ideas', icon: '💡' },
-  home: { label: 'At home', icon: '🎁' },
-  travel: { label: 'Travel', icon: '✈️' },
 };
 const PACKING = [
-  'Layers: Bay Area December days are usually mild (roughly 10–16°C / 50–60°F) but evenings get chilly, especially at the coast.',
-  'A waterproof jacket – December is part of the rainy season.',
+  'Layers: Bay Area December days are usually mild (roughly 50–60°F) but evenings get chilly, especially by the coast.',
+  'A waterproof jacket – December is part of the rainy season here.',
   'Comfy walking shoes that can cope with a muddy trail or wet rocks.',
   'A warm hat and gloves for the evening light shows and train rides.',
-  'Sunglasses – winter sun can still be bright.',
-  'US plug adapters (two flat pins) for phones and chargers.',
+  'Sunglasses – the winter sun can still be bright.',
   'A small day bag for snacks, water and spare layers on the big days out.',
 ];
-const HOME = { lat: 37.5485, lng: -121.9886 }; // Fremont (city centre) for the weather forecast
+const HOME = { lat: 37.5485, lng: -121.9886 }; // Fremont city centre, for weather
+const FAR_KM = 45;
 
 let fb;
 const S = {
@@ -42,15 +41,14 @@ const S = {
   days: {}, ideas: {}, log: [],
   who: safeGet('xmas26-who') || '',
   tab: safeGet('xmas26-tab') || 'plan',
-  open: new Set(),
-  bankCat: 'all', bankAll: false,
+  sel: safeGet('xmas26-day') || '',
+  topic: 'all', fit: 'all',
   weather: {}, weatherTried: false,
-  unsub: [],
-  pending: false,
-  map: null, mapEl: null, mapLayer: null,
+  unsub: [], pending: false,
+  map: null, mapEl: null, mapLayer: null, mapFitted: false,
 };
 
-// ---------- small helpers ----------
+// ---------- helpers ----------
 function safeGet(k) { try { return localStorage.getItem(k); } catch { return null; } }
 function safeSet(k, v) { try { localStorage.setItem(k, v); } catch { /* ignore */ } }
 function safeUrl(u) { return typeof u === 'string' && u.startsWith('https://') ? u : null; }
@@ -63,7 +61,7 @@ function h(tag, attrs, ...kids) {
       if (k === 'class') el.className = v;
       else if (k === 'text') el.textContent = v;
       else if (k.startsWith('on') && typeof v === 'function') el.addEventListener(k.slice(2), v);
-      else if (k === 'href') { const u = safeUrl(v); if (u) el.setAttribute('href', u); }
+      else if (k === 'href' || k === 'src') { const u = safeUrl(v); if (u) el.setAttribute(k, u); }
       else if (k === 'value') el.value = v;
       else if (k === 'checked' || k === 'selected' || k === 'disabled') el[k] = !!v;
       else el.setAttribute(k, v === true ? '' : v);
@@ -75,46 +73,35 @@ function h(tag, attrs, ...kids) {
   }
   return el;
 }
-
+function parts(date) { const [y, m, d] = date.split('-').map(Number); return new Date(Date.UTC(y, m - 1, d)); }
 function dayLabel(date, long) {
-  if (!date) return 'Ideas bank';
-  const [y, m, d] = date.split('-').map(Number);
-  const dt = new Date(Date.UTC(y, m - 1, d));
+  if (!date) return '';
+  const dt = parts(date);
   const wd = dt.toLocaleDateString('en-GB', { weekday: long ? 'long' : 'short', timeZone: 'UTC' });
   const mo = dt.toLocaleDateString('en-GB', { month: long ? 'long' : 'short', timeZone: 'UTC' });
-  return `${wd} ${d} ${mo}`;
+  return `${wd} ${dt.getUTCDate()} ${mo}`;
 }
-function todayLA() {
-  return new Date().toLocaleDateString('en-CA', { timeZone: 'America/Los_Angeles' });
-}
+function weekday(date) { return parts(date).getUTCDay(); }
+function todayLA() { return new Date().toLocaleDateString('en-CA', { timeZone: 'America/Los_Angeles' }); }
 function sortedDays() { return Object.values(S.days).sort((a, b) => a.date.localeCompare(b.date)); }
-function ideasFor(date) {
-  return Object.values(S.ideas)
-    .filter(i => (i.day || '') === date)
-    .sort((a, b) => (SLOTS[a.slot]?.order ?? 9) - (SLOTS[b.slot]?.order ?? 9) || (a.order ?? 0) - (b.order ?? 0) || a.name.localeCompare(b.name));
+function planFor(date) {
+  return Object.values(S.ideas).filter(i => i.day === date)
+    .sort((a, b) => (SLOTS[a.slot]?.order ?? 9) - (SLOTS[b.slot]?.order ?? 9) || (a.order ?? 0) - (b.order ?? 0));
 }
+function modeOf(date) { const d = S.days[date]; return d && MODES[d.mode] ? d.mode : 'easy'; }
+function catOf(i) { return CATS[i.cat] || CATS.custom; }
 function toast(msg, bad) {
   document.querySelectorAll('.toast').forEach(x => x.remove());
   const t = h('div', { class: 'toast' + (bad ? ' bad' : ''), role: 'status', text: msg });
   document.body.append(t);
   setTimeout(() => t.classList.add('show'), 10);
-  setTimeout(() => { t.classList.remove('show'); setTimeout(() => t.remove(), 400); }, 2600);
+  setTimeout(() => { t.classList.remove('show'); setTimeout(() => t.remove(), 400); }, 2800);
 }
 async function save(promise, okMsg) {
-  try { await promise; if (okMsg) toast(okMsg); }
-  catch (e) { console.error(e); toast("Couldn't save – check your internet connection and try again.", true); }
+  try { await promise; if (okMsg) toast(okMsg); return true; }
+  catch (e) { console.error(e); toast("Couldn't save – check your internet connection and try again.", true); return false; }
 }
-function logChange(text) {
-  fb.add('log', { who: S.who || 'Someone', text }).catch(e => console.error(e));
-}
-function timeAgo(d) {
-  if (!d) return 'just now';
-  const s = (Date.now() - d.getTime()) / 1000;
-  if (s < 60) return 'just now';
-  if (s < 3600) return `${Math.round(s / 60)} min ago`;
-  if (s < 86400) return `${Math.round(s / 3600)} hr ago`;
-  return d.toLocaleDateString('en-GB', { day: 'numeric', month: 'short' }) + ' ' + d.toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' });
-}
+function logChange(text) { fb.add('log', { who: S.who || 'Someone', text }).catch(e => console.error(e)); }
 function toDate(at) {
   if (!at) return null;
   if (at instanceof Date) return at;
@@ -122,17 +109,76 @@ function toDate(at) {
   if (typeof at.seconds === 'number') return new Date(at.seconds * 1000);
   return null;
 }
+function timeAgo(d) {
+  if (!d) return 'just now';
+  const s = (Date.now() - d.getTime()) / 1000;
+  if (s < 60) return 'just now';
+  if (s < 3600) return `${Math.round(s / 60)} min ago`;
+  if (s < 86400) return `${Math.round(s / 3600)} hr ago`;
+  return d.toLocaleDateString('en-GB', { day: 'numeric', month: 'short' });
+}
+function km(a, b) {
+  const R = 6371, r = Math.PI / 180;
+  const dLat = (b.lat - a.lat) * r, dLng = (b.lng - a.lng) * r;
+  const x = Math.sin(dLat / 2) ** 2 + Math.cos(a.lat * r) * Math.cos(b.lat * r) * Math.sin(dLng / 2) ** 2;
+  return 2 * R * Math.asin(Math.sqrt(x));
+}
+function hasPos(i) { return typeof i.lat === 'number' && typeof i.lng === 'number'; }
+function shortName(i) { return i.name.split(/ [–(+:]/)[0]; }
+
+// ---------- warnings ----------
+function availIssue(i, date) {
+  const a = i.avail || {};
+  if (a.closed && a.closed.includes(date)) return `${shortName(i)} is closed on ${dayLabel(date)}.`;
+  if (a.to && date > a.to) return `${shortName(i)} ${a.msg || 'has finished by then'}.`;
+  if (a.from && date < a.from) return `${shortName(i)} ${a.msg || "hasn't started by then"}.`;
+  if (a.weekdays && a.weekdays.days.includes(weekday(date))) return `${shortName(i)}: ${a.weekdays.msg}.`;
+  if (a.check && (a.check[date] || a.check['*'])) return `${shortName(i)}: ${a.check[date] || a.check['*']}.`;
+  return null;
+}
+// Warnings for a day, optionally as if `extra` were added at `extraSlot`.
+function dayWarnings(date, extra, extraSlot) {
+  let items = planFor(date);
+  if (extra) items = items.filter(i => i.id !== extra.id).concat([{ ...extra, day: date, slot: extraSlot }]);
+  const out = [];
+  const day = S.days[date] || {};
+  const mode = modeOf(date);
+  const outings = items.filter(i => !i.fixed);
+  for (const i of outings) {
+    const iss = availIssue(i, date); if (iss) out.push(iss);
+    const bs = i.slot === 'allday' ? 'afternoon' : i.slot;
+    if (day.blocked && day.blocked[bs]) out.push(`${shortName(i)}: ${day.blocked[bs]}.`);
+    if (i.fit && !i.fit.includes(mode)) {
+      out.push(mode === 'big' ? `${shortName(i)} is a gentle outing for a big day – fine if you want an easier day.` : `${shortName(i)} is a big outing, but this is set as a${mode === 'easy' ? 'n easy' : ' home'} day.`);
+    }
+  }
+  const placed = outings.filter(hasPos);
+  let farDone = false;
+  for (let a = 0; a < placed.length && !farDone; a++) {
+    for (let b = a + 1; b < placed.length; b++) {
+      const d = km(placed[a], placed[b]);
+      if (d > FAR_KM) {
+        out.push(`${shortName(placed[a])} and ${shortName(placed[b])} are about ${Math.round(d / 1.609)} miles apart – a lot of driving for one day. Best grouped with nearby things on different days.`);
+        farDone = true; break;
+      }
+    }
+  }
+  const bigs = outings.filter(i => i.fit && i.fit.length === 1 && i.fit[0] === 'big');
+  const slotsUsed = {};
+  for (const i of bigs) { if (i.slot !== 'allday') slotsUsed[i.slot] = (slotsUsed[i.slot] || 0) + 1; }
+  if (Object.values(slotsUsed).some(n => n > 1)) out.push('Two big outings in the same part of the day – that may be a squeeze.');
+  if (outings.length > 4) out.push("That's a lot for one day with little ones – maybe move something?");
+  return [...new Set(out)];
+}
 
 // ---------- rendering control ----------
 function scheduleRender() {
   const a = document.activeElement;
   const root = document.getElementById('app');
   if (a && root.contains(a) && ['SELECT', 'INPUT', 'TEXTAREA'].includes(a.tagName)) { S.pending = true; return; }
-  requestAnimationFrame(render);
+  requestAnimationFrame(() => { render(); refreshSheet(); });
 }
-document.addEventListener('focusout', () => {
-  if (S.pending) { S.pending = false; setTimeout(render, 0); }
-});
+document.addEventListener('focusout', () => { if (S.pending) { S.pending = false; setTimeout(render, 0); } });
 
 function render() {
   const root = document.getElementById('app');
@@ -143,11 +189,25 @@ function render() {
   if (!S.meta) { root.append(setupScreen()); return; }
   if (!S.who || !(S.meta.family || []).includes(S.who)) { root.append(whoScreen()); return; }
   document.title = S.meta.title || 'Christmas 2026';
+  const days = sortedDays();
+  if (!S.days[S.sel]) {
+    const t = todayLA();
+    S.sel = S.days[t] ? t : (days[0] ? days[0].date : '');
+  }
   root.append(header(), mainView(), navBar());
 }
-
 function splash(text) {
-  return h('div', { class: 'center-screen' }, h('div', { class: 'big-emoji', text: '🎄' }), h('p', { class: 'muted', text }));
+  return h('div', { class: 'center-screen' }, h('div', { class: 'big-emoji', text: '🎄' }), h('p', { class: 'on-dark', text }));
+}
+
+// ---------- pictures ----------
+function pic(i, cls) {
+  const fallback = () => h('div', { class: `pic fallback cat-${i.cat || 'custom'} ${cls || ''}`, 'aria-hidden': 'true' }, h('span', { text: i.emoji || catOf(i).icon }));
+  const src = safeUrl(i.img);
+  if (!src) return fallback();
+  const img = h('img', { class: `pic ${cls || ''}`, src, alt: '', loading: 'lazy', referrerpolicy: 'no-referrer', decoding: 'async' });
+  img.addEventListener('error', () => img.replaceWith(fallback()));
+  return img;
 }
 
 // ---------- login / setup / who ----------
@@ -164,7 +224,7 @@ function loginScreen() {
       btn.disabled = true; btn.textContent = 'Checking…'; err.textContent = '';
       try { await fb.signIn(pin); }
       catch (e2) {
-        const c = e2 && e2.code || '';
+        const c = (e2 && e2.code) || '';
         err.textContent = c.includes('too-many') ? 'Too many tries – please wait a few minutes and try again.'
           : c.includes('network') ? 'No internet connection – please check and try again.'
           : "That PIN didn't work – please try again.";
@@ -181,7 +241,6 @@ function loginScreen() {
   setTimeout(() => input.focus(), 50);
   return h('div', { class: 'center-screen' }, form);
 }
-
 function readPlanFile(file) {
   return new Promise((resolve, reject) => {
     const r = new FileReader();
@@ -196,7 +255,6 @@ function readPlanFile(file) {
     r.readAsText(file);
   });
 }
-
 function planFilePicker(onDone, label) {
   const status = h('p', { class: 'muted' });
   const input = h('input', {
@@ -210,7 +268,7 @@ function planFilePicker(onDone, label) {
         await fb.replaceAll(plan);
         logChange('loaded the starting plan');
         status.textContent = 'Done!';
-        onDone && onDone();
+        if (onDone) onDone();
       } catch (e) {
         console.error(e);
         status.textContent = e.message && !e.code ? e.message : "Couldn't load the plan – check your connection and try again.";
@@ -220,23 +278,21 @@ function planFilePicker(onDone, label) {
   });
   return h('div', {}, h('label', { class: 'btn primary wide file-label' }, label || '📂 Choose the plan file', input), status);
 }
-
 function setupScreen() {
   return h('div', { class: 'center-screen' }, h('div', { class: 'card login-card' },
     h('div', { class: 'big-emoji', text: '🎁' }),
     h('h1', { class: 'login-title', text: 'One-time setup' }),
-    h('p', { text: "The plan is empty. Choose the file called xmas26-plan.json (the one Claude sent you) to load the starting itinerary. You only do this once – after that everyone sees it." }),
+    h('p', { text: 'The plan is empty. Choose the file called xmas26-plan.json (the one Claude sent you) to load the starting itinerary. You only do this once – after that everyone sees it.' }),
     planFilePicker(),
     h('button', { class: 'btn ghost', text: 'Sign out', onclick: () => fb.signOut() }),
   ));
 }
-
 function whoScreen() {
   const names = (S.meta && S.meta.family) || [];
   return h('div', { class: 'center-screen' }, h('div', { class: 'card login-card' },
     h('div', { class: 'big-emoji', text: '👋' }),
     h('h1', { class: 'login-title', text: "Who's planning?" }),
-    h('p', { class: 'muted', text: 'Pick your name so everyone can see who changed what. This phone will remember it.' }),
+    h('p', { class: 'muted', text: 'Pick your name so everyone can see who changed what. This device will remember it.' }),
     h('div', { class: 'who-grid' }, names.map(n => h('button', {
       class: 'btn who-btn', text: n,
       onclick: () => { S.who = n; safeSet('xmas26-who', n); render(); },
@@ -252,35 +308,35 @@ function countdownText() {
   const today = todayLA();
   if (arr && Date.now() < arr.getTime()) {
     const n = Math.ceil((arr.getTime() - Date.now()) / 86400000);
-    return n <= 1 ? '✈️ Grandma & Grandpa arrive today!' : `🎅 ${n} sleeps until Grandma & Grandpa arrive!`;
+    return n <= 1 ? 'Grandma & Grandpa arrive today!' : `${n} sleeps until Grandma & Grandpa arrive!`;
   }
   if (last && today <= last) {
     const idx = days.findIndex(d => d.date === today);
-    return idx >= 0 ? `🎄 Day ${idx + 1} of ${days.length} – ${dayLabel(today, true)}` : '🎄 Enjoy the visit!';
+    return idx >= 0 ? `Day ${idx + 1} of ${days.length} of the visit` : 'Enjoy the visit!';
   }
-  return '❤️ Thank you for a wonderful Christmas!';
+  return 'Thank you for a wonderful Christmas!';
 }
-
 function header() {
   return h('header', { class: 'top' },
-    h('div', { class: 'snow', 'aria-hidden': 'true' }, Array.from({ length: 18 }, (_, i) => h('span', { style: `left:${(i * 53) % 100}%;animation-delay:${(i * 0.7) % 9}s;animation-duration:${8 + (i % 5) * 2}s;font-size:${8 + (i % 4) * 3}px`, text: '❄' }))),
+    h('div', { class: 'snow', 'aria-hidden': 'true' }, Array.from({ length: 16 }, (_, i) => h('span', { style: `left:${(i * 61) % 100}%;animation-delay:${(i * 0.9) % 10}s;animation-duration:${9 + (i % 5) * 2}s;font-size:${9 + (i % 4) * 3}px`, text: '❄' }))),
     h('div', { class: 'top-inner' },
       h('p', { class: 'eyebrow', text: S.meta.subtitle || '' }),
       h('h1', { class: 'title', text: S.meta.title || 'Christmas 2026' }),
-      h('p', { class: 'countdown', text: countdownText() }),
-      h('button', { class: 'who-chip', onclick: () => { S.who = ''; render(); }, title: 'Change who is planning' }, `Planning as ${S.who} `, h('span', { class: 'chev', text: '▾' })),
+      h('div', { class: 'top-row' },
+        h('span', { class: 'count-chip', text: '🎅 ' + countdownText() }),
+        h('button', { class: 'who-chip', onclick: () => { S.who = ''; render(); }, title: 'Change who is planning' }, S.who + ' ▾'),
+      ),
     ),
+    h('div', { class: 'lights', 'aria-hidden': 'true' }),
   );
 }
-
 function navBar() {
-  const tabs = [['plan', '📅', 'Plan'], ['ideas', '💡', 'Ideas'], ['map', '🗺️', 'Map'], ['info', 'ℹ️', 'Info']];
+  const tabs = [['plan', '🗓️', 'Plan'], ['ideas', '💡', 'Ideas'], ['map', '🗺️', 'Map'], ['info', '✈️', 'Info']];
   return h('nav', { class: 'bottom-nav', 'aria-label': 'Sections' }, tabs.map(([k, ic, lb]) => h('button', {
     class: 'nav-btn' + (S.tab === k ? ' active' : ''), 'aria-current': S.tab === k ? 'page' : null,
     onclick: () => { S.tab = k; safeSet('xmas26-tab', k); render(); window.scrollTo({ top: 0 }); },
   }, h('span', { class: 'nav-ic', text: ic }), h('span', { text: lb }))));
 }
-
 function mainView() {
   const main = h('main', { class: 'view' });
   if (S.tab === 'ideas') main.append(ideasView());
@@ -307,192 +363,248 @@ async function loadWeather() {
     scheduleRender();
   } catch (e) { console.warn('weather', e); }
 }
-function weatherChip(date) {
+function weatherText(date) {
   const w = S.weather[date];
   if (!w || w.max == null) return null;
   const [ic, word] = WMO(w.code);
   const f = Math.round(w.max * 9 / 5 + 32);
   const rain = w.pop != null && w.pop >= 20 ? ` · ${w.pop}% rain` : '';
-  return h('span', { class: 'weather', title: `${word} in Fremont`, text: `${ic} ${Math.round(w.max)}°C / ${f}°F${rain}` });
+  return { ic, word, text: `${f}°F / ${Math.round(w.max)}°C${rain}` };
 }
 
 // ---------- plan view ----------
 function planView() {
-  const wrap = h('div', { class: 'stack' });
-  wrap.append(h('p', { class: 'intro', text: 'Tap ✓ to put an option in the plan, or use "Move to…" to shift it to another day. Every change saves straight away for the whole family.' }));
+  const days = sortedDays();
   const today = todayLA();
-  for (const d of sortedDays()) wrap.append(dayCard(d, d.date === today));
-  return wrap;
+  const doors = h('div', { class: 'doors', role: 'tablist', 'aria-label': 'Days of the visit' }, days.map((d, n) => {
+    const count = planFor(d.date).filter(i => !i.fixed).length;
+    const m = MODES[modeOf(d.date)];
+    const warn = dayWarnings(d.date).length > 0;
+    const isXmas = d.date.endsWith('-12-25');
+    return h('button', {
+      class: 'door' + (d.date === S.sel ? ' on' : '') + (d.date === today ? ' today' : '') + (isXmas ? ' xmas' : '') + ` door-${n % 4}`,
+      role: 'tab', 'aria-selected': d.date === S.sel ? 'true' : 'false',
+      'aria-label': `${dayLabel(d.date, true)}, ${m.label}${count ? `, ${count} planned` : ''}${warn ? ', has a warning' : ''}`,
+      onclick: () => { S.sel = d.date; safeSet('xmas26-day', d.date); render(); },
+    },
+      h('span', { class: 'door-mode', title: m.label, text: m.icon }),
+      warn ? h('span', { class: 'door-warn', text: '!' }) : null,
+      h('span', { class: 'door-wd', text: dayLabel(d.date).split(' ')[0].toUpperCase() }),
+      h('span', { class: 'door-num', text: String(parts(d.date).getUTCDate()) }),
+      h('span', { class: 'door-dots', text: count ? '●'.repeat(Math.min(count, 4)) : ' ' }),
+    );
+  }));
+  return h('div', { class: 'stack' }, doors, S.sel ? dayPanel(S.days[S.sel]) : null);
 }
 
-function dayCard(d, isToday) {
-  const items = ideasFor(d.date);
-  const chosen = items.filter(i => i.chosen);
-  const options = items.filter(i => !i.chosen);
-  const mode = MODES[d.mode] ? d.mode : 'easy';
-  let hint = null;
-  if (mode === 'easy' && chosen.some(i => i.effort === 'big' && !i.fixed)) hint = "Heads up: there's a big outing in the plan on an easy day.";
-  if (mode === 'home' && chosen.some(i => !i.fixed && i.cat !== 'local' && i.cat !== 'home')) hint = 'This day is marked "At home" but has an outing in the plan.';
-
-  return h('section', { class: 'card day mode-' + mode + (isToday ? ' today' : ''), id: 'day-' + d.date },
+function dayPanel(d) {
+  const mode = modeOf(d.date);
+  const items = planFor(d.date);
+  const warns = dayWarnings(d.date);
+  const wx = weatherText(d.date);
+  const allday = items.filter(i => i.slot === 'allday');
+  return h('section', { class: 'card day' },
     h('div', { class: 'day-head' },
       h('div', {},
-        h('p', { class: 'day-date', text: dayLabel(d.date, true) + (isToday ? ' · Today' : '') }),
-        h('h2', { class: 'day-title', text: d.title || '' }),
+        h('h2', { class: 'day-date', text: dayLabel(d.date, true) }),
+        d.title ? h('p', { class: 'day-title', text: d.title }) : null,
       ),
-      weatherChip(d.date),
+      wx ? h('span', { class: 'weather', title: wx.word + ' in Fremont' }, h('span', { class: 'wx-ic', text: wx.ic }), ' ' + wx.text) : null,
     ),
     h('div', { class: 'seg', role: 'group', 'aria-label': 'Type of day' }, Object.entries(MODES).map(([k, m]) => h('button', {
       class: 'seg-btn' + (mode === k ? ' on' : ''), 'aria-pressed': mode === k ? 'true' : 'false',
-      onclick: () => {
-        if (mode === k) return;
-        save(fb.set(`days/${d.date}`, { mode: k }));
-        logChange(`set ${dayLabel(d.date)} to “${m.label}”`);
-      },
+      onclick: () => { if (mode === k) return; save(fb.set(`days/${d.date}`, { mode: k })); logChange(`set ${dayLabel(d.date)} to a ${m.label.toLowerCase()}`); },
     }, `${m.icon} ${m.label}`))),
     d.note ? h('p', { class: 'day-note', text: '📝 ' + d.note }) : null,
-    hint ? h('p', { class: 'hint', text: hint }) : null,
-    h('h3', { class: 'sec', text: 'The plan' }),
-    chosen.length ? h('div', { class: 'items' }, chosen.map(i => ideaCard(i))) : h('p', { class: 'empty', text: 'Nothing chosen yet – tap ✓ on an option below.' }),
-    options.length ? h('h3', { class: 'sec', text: `Options (${options.length})` }) : null,
-    options.length ? h('div', { class: 'items' }, options.map(i => ideaCard(i))) : null,
+    warns.length ? h('div', { class: 'warns', role: 'note' }, h('p', { class: 'warns-title', text: '⚠️ Worth a look' }), h('ul', {}, warns.map(w => h('li', { text: w })))) : null,
+    allday.length ? slotBlock(d, 'allday', allday) : null,
+    SLOT_KEYS.map(s => slotBlock(d, s, items.filter(i => i.slot === s))),
     h('div', { class: 'day-actions' },
-      h('button', { class: 'btn ghost', text: '➕ Add an idea', onclick: () => addToDayModal(d.date) }),
-      h('button', { class: 'btn ghost', text: d.note ? '📝 Edit note' : '📝 Add note', onclick: () => noteModal(d) }),
+      h('button', { class: 'btn ghost', text: d.note ? '📝 Edit note' : '📝 Add a note', onclick: () => noteSheet(d) }),
     ),
   );
 }
 
-function tagsFor(i) {
-  const t = [];
-  if (i.kids && i.grownups) t.push(['👨‍👩‍👦 Everyone', 'tag']);
-  else if (i.kids) t.push(['🧒 Great for the boys', 'tag']);
-  else if (i.grownups) t.push(['🍷 Grown-ups', 'tag']);
-  if (i.booking && /book|reserv|ticket|sells out/i.test(i.booking) && !/^free/i.test(i.booking)) t.push(['🎟️ Book ahead', 'tag warn']);
-  if (i.effort === 'big') t.push(['🚀 Big outing', 'tag']);
-  return t.map(([x, c]) => h('span', { class: c, text: x }));
-}
-
-function moveSelect(i, compact) {
-  const cur = i.day || '';
-  const sel = h('select', {
-    class: 'move', 'aria-label': `Move ${i.name} to another day`,
-    onchange: () => {
-      const to = sel.value;
-      if (to === '__') return;
-      save(fb.update(`ideas/${i.id}`, { day: to, chosen: false }), to ? `Moved to ${dayLabel(to)}` : 'Moved to the ideas bank');
-      logChange(`moved “${i.name}” to ${to ? dayLabel(to) : 'the ideas bank'}`);
-    },
-  }, h('option', { value: '__', text: cur ? 'Move to…' : 'Add to a day…', selected: true, disabled: true }),
-    sortedDays().filter(d => d.date !== cur).map(d => h('option', { value: d.date, text: `${dayLabel(d.date)} – ${d.title || ''}` })),
-    cur ? h('option', { value: '', text: '💡 Back to the ideas bank' }) : null,
-  );
-  return sel;
-}
-
-function ideaCard(i, opts = {}) {
-  const open = S.open.has(i.id);
-  const slot = SLOTS[i.slot] || SLOTS.allday;
-  const url = safeUrl(i.url);
-  const dir = i.mapq ? `https://www.google.com/maps/dir/?api=1&destination=${encodeURIComponent(i.mapq)}` : null;
-  const toggleOpen = () => { open ? S.open.delete(i.id) : S.open.add(i.id); render(); };
-
-  const details = open ? h('div', { class: 'details' },
-    i.desc ? h('p', { text: i.desc }) : null,
-    i.when ? h('p', {}, h('strong', { text: '🕒 When: ' }), i.when) : null,
-    i.booking ? h('p', {}, h('strong', { text: '🎟️ Tickets: ' }), i.booking) : null,
-    i.drive ? h('p', {}, h('strong', { text: '🚗 Getting there: ' }), i.drive) : null,
-    i.tips && i.tips.length ? h('ul', { class: 'tips' }, i.tips.map(t => h('li', { text: t }))) : null,
-    h('div', { class: 'links' },
-      url ? h('a', { class: 'btn small', href: url, target: '_blank', rel: 'noopener', text: '🌐 Website' }) : null,
-      dir ? h('a', { class: 'btn small', href: dir, target: '_blank', rel: 'noopener', text: '🧭 Directions' }) : null,
-    ),
-    !i.fixed ? h('label', { class: 'slot-row' }, 'Time of day: ', h('select', {
-      class: 'slot-sel',
-      onchange: (e) => { save(fb.update(`ideas/${i.id}`, { slot: e.target.value })); logChange(`set “${i.name}” to ${SLOTS[e.target.value].label.toLowerCase()}`); },
-    }, Object.entries(SLOTS).map(([k, s]) => h('option', { value: k, text: `${s.icon} ${s.label}`, selected: (i.slot || 'allday') === k })))) : null,
-    i.cat === 'custom' ? h('button', {
-      class: 'btn small danger', text: '🗑️ Delete this idea',
-      onclick: () => { if (confirm(`Delete “${i.name}” for everyone?`)) { save(fb.del(`ideas/${i.id}`), 'Deleted'); logChange(`deleted the idea “${i.name}”`); } },
-    }) : null,
-    i.addedBy ? h('p', { class: 'tiny muted', text: `Added by ${i.addedBy}` }) : null,
-  ) : null;
-
-  return h('article', { class: 'idea' + (i.chosen ? ' chosen' : '') + (i.fixed ? ' fixed' : '') },
-    h('div', { class: 'idea-top' },
-      h('div', { class: 'idea-emoji', 'aria-hidden': 'true', text: i.emoji || '📍' }),
-      h('div', { class: 'idea-body' },
-        h('h4', { class: 'idea-name' }, h('button', { class: 'linkish', onclick: toggleOpen, 'aria-expanded': open ? 'true' : 'false', text: i.name })),
-        h('p', { class: 'idea-meta' },
-          h('span', { class: 'slot', text: `${slot.icon} ${slot.label}` }),
-          opts.showDay && i.day ? h('span', { class: 'slot', text: `📅 ${dayLabel(i.day)}` }) : null,
-          i.drive ? h('span', { class: 'drive', text: `🚗 ${i.drive}` }) : null,
-        ),
-        !open && i.desc ? h('p', { class: 'idea-desc', text: i.desc }) : null,
-        h('div', { class: 'tags' }, tagsFor(i)),
-      ),
-    ),
-    details,
-    h('div', { class: 'idea-actions' },
-      i.fixed ? h('span', { class: 'fixed-label', text: '📌 Fixed' })
-        : i.day ? h('button', {
-          class: 'btn choose' + (i.chosen ? ' on' : ''), 'aria-pressed': i.chosen ? 'true' : 'false',
-          text: i.chosen ? '✓ In the plan' : '✓ Choose',
-          onclick: () => {
-            save(fb.update(`ideas/${i.id}`, { chosen: !i.chosen }));
-            logChange(i.chosen ? `took “${i.name}” out of the plan for ${dayLabel(i.day)}` : `chose “${i.name}” for ${dayLabel(i.day)}`);
-          },
-        }) : h('span'),
-      !i.fixed ? moveSelect(i) : h('span'),
-      h('button', { class: 'btn small ghost more', onclick: toggleOpen, text: open ? 'Less ▴' : 'More ▾' }),
-    ),
+function slotBlock(d, slot, items) {
+  const s = SLOTS[slot];
+  const blocked = d.blocked && d.blocked[slot];
+  return h('div', { class: 'slot' },
+    h('h3', { class: 'slot-title' }, h('span', { text: s.icon }), ' ', s.label.toUpperCase()),
+    items.map(i => planItem(i)),
+    slot !== 'allday' && !(blocked && items.length) ? h('button', {
+      class: 'add-slot' + (blocked ? ' muted-add' : ''),
+      onclick: () => pickIdeaSheet(d.date, slot),
+    }, blocked ? `${blocked} · + Add anyway` : `+ Add something for the ${s.label.toLowerCase()}`) : null,
   );
 }
 
-// ---------- modals ----------
-function openModal(title, body) {
-  closeModal();
+function planItem(i) {
+  return h('button', { class: 'plan-item' + (i.fixed ? ' fixed' : ''), onclick: () => detailSheet(i) },
+    pic(i, 'thumb'),
+    h('span', { class: 'pi-body' },
+      h('span', { class: 'pi-name', text: i.name }),
+      h('span', { class: 'pi-meta', text: [i.drive ? '🚗 ' + i.drive : null, i.when].filter(Boolean).join(' · ') }),
+    ),
+    h('span', { class: 'pi-chev', 'aria-hidden': 'true', text: '›' }),
+  );
+}
+
+// ---------- sheets (bottom panels) ----------
+let sheetRefresh = null;
+function openSheet(title, buildBody, live = true) {
+  closeSheet();
   const root = document.getElementById('modal-root');
-  const close = h('button', { class: 'modal-x', 'aria-label': 'Close', text: '✕', onclick: closeModal });
+  const close = h('button', { class: 'sheet-x', 'aria-label': 'Close', text: '✕', onclick: closeSheet });
+  const body = h('div', { class: 'sheet-body' });
   const sheet = h('div', { class: 'sheet', role: 'dialog', 'aria-modal': 'true', 'aria-label': title },
     h('div', { class: 'sheet-head' }, h('h2', { text: title }), close), body);
-  const overlay = h('div', { class: 'overlay', onclick: (e) => { if (e.target === overlay) closeModal(); } }, sheet);
+  const overlay = h('div', { class: 'overlay', onclick: (e) => { if (e.target === overlay) closeSheet(); } }, sheet);
+  const fill = () => { const st = sheet.scrollTop; body.replaceChildren(buildBody()); sheet.scrollTop = st; };
+  fill();
+  sheetRefresh = live ? fill : null;
   root.append(overlay);
   document.body.classList.add('modal-open');
-  setTimeout(() => { const f = sheet.querySelector('input,textarea,select'); (f || close).focus(); }, 30);
+  setTimeout(() => close.focus({ preventScroll: true }), 30);
+  return fill;
 }
-function closeModal() {
+function closeSheet() {
+  sheetRefresh = null;
   document.getElementById('modal-root').replaceChildren();
   document.body.classList.remove('modal-open');
 }
-document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeModal(); });
+function refreshSheet() {
+  const a = document.activeElement;
+  if (a && ['INPUT', 'TEXTAREA', 'SELECT'].includes(a.tagName)) return;
+  if (sheetRefresh) sheetRefresh();
+}
+document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeSheet(); });
 
-function noteModal(d) {
+function detailSheet(i0) {
+  openSheet(i0.name, () => {
+    const i = S.ideas[i0.id] || i0;
+    const url = safeUrl(i.url);
+    const dir = i.mapq ? `https://www.google.com/maps/dir/?api=1&destination=${encodeURIComponent(i.mapq)}` : null;
+    return h('div', { class: 'stack' },
+      pic(i, 'hero'),
+      i.img && url ? h('p', { class: 'tiny muted credit' }, 'Photo from ', h('a', { href: url, target: '_blank', rel: 'noopener', text: new URL(url).hostname.replace(/^www\./, '') })) : null,
+      i.day ? h('p', { class: 'status in', text: `✓ In the plan: ${dayLabel(i.day)} · ${(SLOTS[i.slot] || SLOTS.allday).label}` })
+        : i.suggest ? h('p', { class: 'status', text: `💡 Suggested for ${dayLabel(i.suggest)}` }) : null,
+      i.desc ? h('p', { text: i.desc }) : null,
+      h('div', { class: 'facts' },
+        i.when ? h('p', {}, h('strong', { text: '🕒 When: ' }), i.when) : null,
+        i.booking ? h('p', {}, h('strong', { text: '🎟️ Tickets: ' }), i.booking) : null,
+        i.drive ? h('p', {}, h('strong', { text: '🚗 Getting there: ' }), i.drive) : null,
+        i.fit ? h('p', {}, h('strong', { text: '👍 Good for: ' }), i.fit.map(f => `${MODES[f].icon} ${MODES[f].label}s`).join(', ')) : null,
+      ),
+      i.tips && i.tips.length ? h('ul', { class: 'tips' }, i.tips.map(t => h('li', { text: t }))) : null,
+      h('div', { class: 'links' },
+        url ? h('a', { class: 'btn small', href: url, target: '_blank', rel: 'noopener', text: '🌐 Website' }) : null,
+        dir ? h('a', { class: 'btn small', href: dir, target: '_blank', rel: 'noopener', text: '🧭 Directions' }) : null,
+      ),
+      i.fixed ? h('p', { class: 'muted', text: '📌 This one is fixed in the plan.' }) : h('div', { class: 'stack' },
+        h('button', { class: 'btn primary wide', text: i.day ? '📅 Change day or time' : '+ Add to the plan', onclick: () => addSheet(i) }),
+        i.day ? h('button', {
+          class: 'btn ghost wide', text: 'Remove from the plan',
+          onclick: async () => {
+            const from = i.day;
+            closeSheet();
+            if (await save(fb.update(`ideas/${i.id}`, { day: '' }), 'Removed from the plan')) logChange(`removed “${i.name}” from ${dayLabel(from)}`);
+          },
+        }) : null,
+        i.cat === 'custom' ? h('button', {
+          class: 'btn small danger', text: '🗑️ Delete this idea for everyone',
+          onclick: () => { if (confirm(`Delete “${i.name}” for everyone?`)) { closeSheet(); save(fb.del(`ideas/${i.id}`), 'Deleted'); logChange(`deleted the idea “${i.name}”`); } },
+        }) : null,
+      ),
+      i.addedBy ? h('p', { class: 'tiny muted', text: `Idea added by ${i.addedBy}` }) : null,
+    );
+  });
+}
+
+// Choose day + time for an idea.
+function addSheet(i0, presetDay, presetSlot) {
+  const first = sortedDays()[0];
+  let day = presetDay || i0.day || i0.suggest || S.sel || (first && first.date);
+  if (!S.days[day] && first) day = first.date;
+  let slot = presetSlot || i0.slot || 'morning';
+  if (!SLOTS[slot]) slot = 'morning';
+  let fill;
+  fill = openSheet(i0.day ? 'Change day or time' : 'Add to the plan', () => {
+    const i = S.ideas[i0.id] || i0;
+    const warns = dayWarnings(day, i, slot);
+    return h('div', { class: 'stack' },
+      h('div', { class: 'add-head' }, pic(i, 'thumb'), h('div', {}, h('p', { class: 'pi-name', text: i.name }), i.fit ? h('p', { class: 'tiny muted', text: 'Good for: ' + i.fit.map(f => MODES[f].icon + ' ' + MODES[f].short).join('   ') }) : null)),
+      h('h3', { class: 'sheet-sub', text: 'Which day?' }),
+      h('div', { class: 'mini-doors' }, sortedDays().map(d => {
+        const m = MODES[modeOf(d.date)];
+        return h('button', {
+          class: 'mini-door' + (d.date === day ? ' on' : ''), 'aria-pressed': d.date === day ? 'true' : 'false',
+          'aria-label': `${dayLabel(d.date, true)}, ${m.label}`, onclick: () => { day = d.date; fill(); },
+        }, h('span', { class: 'md-wd', text: dayLabel(d.date).split(' ')[0] }), h('span', { class: 'md-num', text: String(parts(d.date).getUTCDate()) }), h('span', { class: 'md-mode', text: m.icon }));
+      })),
+      h('h3', { class: 'sheet-sub', text: 'What time?' }),
+      h('div', { class: 'seg seg4' }, ['morning', 'afternoon', 'evening', 'allday'].map(s => h('button', {
+        class: 'seg-btn' + (slot === s ? ' on' : ''), 'aria-pressed': slot === s ? 'true' : 'false', onclick: () => { slot = s; fill(); },
+      }, `${SLOTS[s].icon} ${SLOTS[s].label}`))),
+      warns.length ? h('div', { class: 'warns' }, h('p', { class: 'warns-title', text: '⚠️ Before you add it' }), h('ul', {}, warns.map(w => h('li', { text: w })))) : h('p', { class: 'ok-note', text: '✓ Fits nicely with the rest of that day.' }),
+      h('button', {
+        class: 'btn primary wide', text: `Add to ${dayLabel(day)} · ${SLOTS[slot].label}`,
+        onclick: async () => {
+          closeSheet();
+          const moved = !!i.day;
+          if (await save(fb.update(`ideas/${i.id}`, { day, slot }), `Added to ${dayLabel(day)}`)) {
+            logChange(moved ? `moved “${i.name}” to ${dayLabel(day)} (${SLOTS[slot].label.toLowerCase()})` : `added “${i.name}” to ${dayLabel(day)} (${SLOTS[slot].label.toLowerCase()})`);
+            S.sel = day; safeSet('xmas26-day', day);
+            if (S.tab !== 'plan') { S.tab = 'plan'; safeSet('xmas26-tab', 'plan'); render(); window.scrollTo({ top: 0 }); }
+          }
+        },
+      }),
+    );
+  });
+}
+
+// From an empty slot: pick an idea, filtered to suit the day.
+function pickIdeaSheet(date, slot) {
+  const mode = modeOf(date);
+  let fit = mode, topic = 'all', fill;
+  fill = openSheet(`${dayLabel(date)} · ${SLOTS[slot].label}`, () => {
+    const pool = Object.values(S.ideas).filter(i => !i.fixed && !i.day);
+    const shown = pool.filter(i => (fit === 'all' || (i.fit || []).includes(fit)) && (topic === 'all' || i.cat === topic))
+      .sort((a, b) => (b.suggest === date) - (a.suggest === date) || a.name.localeCompare(b.name));
+    return h('div', { class: 'stack' },
+      h('p', { class: 'muted', text: `This is a ${MODES[mode].icon} ${MODES[mode].label.toLowerCase()}, so ideas that suit it are shown. Ideas suggested for this day come first.` }),
+      h('div', { class: 'chips' }, [['all', 'Any day'], ...Object.entries(MODES).map(([k, m]) => [k, `${m.icon} ${m.label}s`])].map(([k, lb]) => h('button', { class: 'chip' + (fit === k ? ' on' : ''), text: lb, onclick: () => { fit = k; fill(); } }))),
+      h('div', { class: 'chips' }, [['all', 'All topics'], ...Object.entries(CATS).map(([k, c]) => [k, `${c.icon} ${c.label}`])].filter(([k]) => k === 'all' || pool.some(i => i.cat === k)).map(([k, lb]) => h('button', { class: 'chip' + (topic === k ? ' on' : ''), text: lb, onclick: () => { topic = k; fill(); } }))),
+      shown.length ? h('div', { class: 'pick-list' }, shown.map(i => {
+        const w = dayWarnings(date, i, slot);
+        return h('button', { class: 'pick', onclick: () => addSheet(i, date, slot) },
+          pic(i, 'thumb'),
+          h('span', { class: 'pi-body' },
+            h('span', { class: 'pi-name', text: i.name }),
+            h('span', { class: 'pi-meta', text: [i.suggest === date ? '⭐ Suggested for this day' : null, i.drive ? '🚗 ' + i.drive : null].filter(Boolean).join(' · ') }),
+            w.length ? h('span', { class: 'pi-warn', text: '⚠️ ' + w[0] }) : null,
+          ));
+      })) : h('p', { class: 'empty', text: 'Nothing matches – try "Any day" or "All topics".' }),
+      h('button', { class: 'btn ghost wide', text: '✏️ Create your own idea instead', onclick: () => newIdeaSheet(date, slot) }),
+    );
+  });
+}
+
+function noteSheet(d) {
   const ta = h('textarea', { rows: 4, class: 'field', placeholder: 'e.g. Pack a picnic, leave by 9 AM…', value: d.note || '' });
-  openModal(`Note for ${dayLabel(d.date)}`, h('div', { class: 'stack' }, ta,
+  openSheet(`Note for ${dayLabel(d.date)}`, () => h('div', { class: 'stack' }, ta,
     h('button', {
       class: 'btn primary wide', text: 'Save note',
-      onclick: () => { const v = ta.value.trim(); save(fb.set(`days/${d.date}`, { note: v }), 'Note saved'); logChange(`updated the note for ${dayLabel(d.date)}`); closeModal(); },
-    })));
+      onclick: () => { save(fb.set(`days/${d.date}`, { note: ta.value.trim() }), 'Note saved'); logChange(`updated the note for ${dayLabel(d.date)}`); closeSheet(); },
+    })), false);
 }
 
-function addToDayModal(date) {
-  const bank = Object.values(S.ideas).filter(i => !i.day).sort((a, b) => a.name.localeCompare(b.name));
-  const list = bank.length ? h('div', { class: 'pick-list' }, bank.map(i => h('button', {
-    class: 'pick',
-    onclick: () => { save(fb.update(`ideas/${i.id}`, { day: date, chosen: false }), `Added to ${dayLabel(date)}`); logChange(`added “${i.name}” to ${dayLabel(date)}`); closeModal(); },
-  }, h('span', { class: 'pick-emoji', text: i.emoji || '📍' }), h('span', {}, h('strong', { text: i.name }), h('br'), h('span', { class: 'tiny muted', text: (CATS[i.cat] || CATS.custom).label + (i.drive ? ' · ' + i.drive : '') }))))) : h('p', { class: 'muted', text: 'The ideas bank is empty – every idea is already on a day.' });
-  openModal(`Add to ${dayLabel(date)}`, h('div', { class: 'stack' },
-    h('p', { class: 'muted', text: 'Pick something from the ideas bank, or create your own.' }),
-    h('button', { class: 'btn primary wide', text: '✏️ Create a new idea', onclick: () => newIdeaModal(date) }),
-    list));
-}
-
-function newIdeaModal(date) {
+function newIdeaSheet(date, slot) {
   const name = h('input', { class: 'field', placeholder: 'e.g. Breakfast at the diner', maxlength: 80 });
   const emoji = h('select', { class: 'field' }, ['📍', '🍽️', '☕', '🛍️', '🎄', '🚂', '🌲', '🌊', '🍷', '🧸', '🎭', '⛪', '🏖️', '🎳'].map(e => h('option', { value: e, text: e })));
-  const day = h('select', { class: 'field' }, h('option', { value: '', text: '💡 Ideas bank (no day yet)' }), sortedDays().map(d => h('option', { value: d.date, text: dayLabel(d.date), selected: d.date === date })));
-  const slot = h('select', { class: 'field' }, Object.entries(SLOTS).map(([k, s]) => h('option', { value: k, text: `${s.icon} ${s.label}` })));
+  const day = h('select', { class: 'field' }, h('option', { value: '', text: '💡 Just an idea for now' }), sortedDays().map(d => h('option', { value: d.date, text: dayLabel(d.date), selected: d.date === date })));
+  const sl = h('select', { class: 'field' }, Object.entries(SLOTS).map(([k, s]) => h('option', { value: k, text: `${s.icon} ${s.label}`, selected: k === (slot || 'morning') })));
+  const fitBoxes = Object.entries(MODES).map(([k, m]) => ({ k, cb: h('input', { type: 'checkbox', value: k, checked: k !== 'big' }), m }));
   const desc = h('textarea', { class: 'field', rows: 3, placeholder: 'Any details – what, where, why it would be fun', maxlength: 600 });
   const link = h('input', { class: 'field', type: 'url', placeholder: 'https://… (optional)' });
   const place = h('input', { class: 'field', placeholder: 'Place name and town, for the map (optional)', maxlength: 120 });
@@ -504,6 +616,7 @@ function newIdeaModal(date) {
       if (!n) { err.textContent = 'Please give the idea a name.'; return; }
       const l = link.value.trim();
       if (l && !l.startsWith('https://')) { err.textContent = 'Links need to start with https://'; return; }
+      const fitVals = fitBoxes.filter(f => f.cb.checked).map(f => f.k);
       go.disabled = true; go.textContent = 'Adding…';
       const p = place.value.trim();
       let lat = null, lng = null;
@@ -515,59 +628,74 @@ function newIdeaModal(date) {
         } catch { /* map pin is optional */ }
       }
       const id = 'custom-' + Date.now().toString(36);
-      const data = { name: n, emoji: emoji.value, cat: 'custom', day: day.value, slot: slot.value, chosen: false, effort: 'easy', drive: null, kids: true, grownups: true, booking: null, when: null, desc: desc.value.trim(), tips: [], url: l || null, lat, lng, mapq: p || null, order: 99, addedBy: S.who };
-      await save(fb.set(`ideas/${id}`, data), 'Idea added');
-      logChange(`added a new idea “${n}”${day.value ? ' to ' + dayLabel(day.value) : ' to the ideas bank'}`);
-      closeModal();
+      const data = { name: n, emoji: emoji.value, cat: 'custom', day: day.value, slot: sl.value, suggest: '', fit: fitVals.length ? fitVals : ['easy'], drive: null, kids: true, grownups: true, booking: null, when: null, desc: desc.value.trim(), tips: [], url: l || null, img: null, lat, lng, mapq: p || null, order: 99, addedBy: S.who, avail: {} };
+      closeSheet();
+      if (await save(fb.set(`ideas/${id}`, data), 'Idea added')) logChange(`added a new idea “${n}”${day.value ? ' to ' + dayLabel(day.value) : ''}`);
     },
   });
-  openModal('New idea', h('div', { class: 'stack form' },
+  openSheet('New idea', () => h('div', { class: 'stack form' },
     h('label', {}, 'Name', name),
-    h('div', { class: 'row2' }, h('label', {}, 'Icon', emoji), h('label', {}, 'Time of day', slot)),
+    h('div', { class: 'row2' }, h('label', {}, 'Icon', emoji), h('label', {}, 'Time of day', sl)),
     h('label', {}, 'Day', day),
+    h('div', {}, h('p', { class: 'label', text: 'Good for' }), h('div', { class: 'checks' }, fitBoxes.map(f => h('label', { class: 'check' }, f.cb, ` ${f.m.icon} ${f.m.label}s`)))),
     h('label', {}, 'Details', desc),
     h('label', {}, 'Website', link),
     h('label', {}, 'Place', place),
-    err, go));
+    err, go), false);
 }
 
 // ---------- ideas view ----------
 function ideasView() {
-  const all = Object.values(S.ideas).filter(i => !i.fixed && i.cat !== 'home');
-  const pool = S.bankAll ? all : all.filter(i => !i.day);
-  const cats = ['all', ...Object.keys(CATS).filter(k => pool.some(i => i.cat === k))];
-  if (!cats.includes(S.bankCat)) S.bankCat = 'all';
-  const shown = pool.filter(i => S.bankCat === 'all' || i.cat === S.bankCat).sort((a, b) => a.name.localeCompare(b.name));
+  const all = Object.values(S.ideas).filter(i => !i.fixed);
+  const topics = ['all', ...Object.keys(CATS).filter(k => all.some(i => i.cat === k))];
+  if (!topics.includes(S.topic)) S.topic = 'all';
+  const shown = all.filter(i => (S.topic === 'all' || i.cat === S.topic) && (S.fit === 'all' || (i.fit || []).includes(S.fit)))
+    .sort((a, b) => (!!a.day - !!b.day) || (a.suggest || 'z').localeCompare(b.suggest || 'z') || a.name.localeCompare(b.name));
+  const inPlan = all.filter(i => i.day).length;
   return h('div', { class: 'stack' },
-    h('p', { class: 'intro', text: S.bankAll ? 'Every idea, including the ones already on a day.' : 'Spare ideas not on any day yet. Use "Add to a day…" to put one into the plan.' }),
-    h('div', { class: 'seg' },
-      h('button', { class: 'seg-btn' + (!S.bankAll ? ' on' : ''), text: '💡 Ideas bank', onclick: () => { S.bankAll = false; render(); } }),
-      h('button', { class: 'seg-btn' + (S.bankAll ? ' on' : ''), text: '📚 All ideas', onclick: () => { S.bankAll = true; render(); } }),
+    h('div', { class: 'ideas-head' },
+      h('h2', { class: 'section-title', text: 'Ideas' }),
+      h('p', { class: 'muted', text: `${all.length} things to do · ${inPlan} in the plan. Tap + Add to put one on a day.` }),
     ),
-    h('div', { class: 'chips' }, cats.map(k => h('button', {
-      class: 'chip' + (S.bankCat === k ? ' on' : ''), text: k === 'all' ? 'Everything' : `${CATS[k].icon} ${CATS[k].label}`,
-      onclick: () => { S.bankCat = k; render(); },
-    }))),
-    h('button', { class: 'btn primary wide', text: '✏️ Add your own idea', onclick: () => newIdeaModal('') }),
-    shown.length ? h('div', { class: 'items' }, shown.map(i => ideaCard(i, { showDay: true }))) : h('p', { class: 'empty', text: 'Nothing here right now.' }),
+    h('div', { class: 'filter' }, h('p', { class: 'filter-label', text: 'Topic' }),
+      h('div', { class: 'chips' }, topics.map(k => h('button', {
+        class: 'chip' + (S.topic === k ? ' on' : ''), text: k === 'all' ? 'Everything' : `${CATS[k].icon} ${CATS[k].label}`,
+        onclick: () => { S.topic = k; render(); },
+      })))),
+    h('div', { class: 'filter' }, h('p', { class: 'filter-label', text: 'Good for' }),
+      h('div', { class: 'chips' }, [['all', 'Any day'], ...Object.entries(MODES).map(([k, m]) => [k, `${m.icon} ${m.label}s`])].map(([k, lb]) => h('button', {
+        class: 'chip' + (S.fit === k ? ' on' : ''), text: lb, onclick: () => { S.fit = k; render(); },
+      })))),
+    shown.length ? h('div', { class: 'idea-grid' }, shown.map(ideaTile)) : h('p', { class: 'empty', text: 'Nothing matches those filters.' }),
+    h('button', { class: 'btn ghost wide', text: '✏️ Add your own idea', onclick: () => newIdeaSheet('', 'morning') }),
+  );
+}
+function ideaTile(i) {
+  return h('article', { class: 'tile' + (i.day ? ' in-plan' : '') },
+    h('button', { class: 'tile-main', onclick: () => detailSheet(i), 'aria-label': `More about ${i.name}` },
+      pic(i, 'tile-pic'),
+      h('span', { class: 'tile-name', text: i.name }),
+      h('span', { class: 'tile-meta', text: (i.fit || []).map(f => MODES[f].icon).join(' ') + (i.drive ? '  ·  ' + i.drive.replace(/ \(.*\)/, '') : '') }),
+    ),
+    i.day ? h('button', { class: 'tile-status', onclick: () => addSheet(i), text: `✓ ${dayLabel(i.day).replace(/ Dec$/, '')} · ${(SLOTS[i.slot] || SLOTS.allday).label}` })
+      : h('div', { class: 'tile-foot' },
+        i.suggest ? h('span', { class: 'tile-sugg', text: `Idea for ${dayLabel(i.suggest).replace(/ Dec$/, '')}` }) : h('span'),
+        h('button', { class: 'tile-add', onclick: () => addSheet(i), 'aria-label': `Add ${i.name} to the plan`, text: '+ Add' }),
+      ),
   );
 }
 
 // ---------- map view ----------
 function mapView() {
   const wrap = h('div', { class: 'stack' });
-  if (!window.L) {
-    wrap.append(h('p', { class: 'empty', text: "The map couldn't load – check your internet connection and reopen this tab." }));
-    return wrap;
-  }
+  if (!window.L) { wrap.append(h('p', { class: 'empty', text: "The map couldn't load – check your internet connection and reopen this tab." })); return wrap; }
   wrap.append(h('div', { class: 'legend' },
     h('span', {}, h('i', { class: 'dot chosen' }), 'In the plan'),
-    h('span', {}, h('i', { class: 'dot option' }), 'Option on a day'),
-    h('span', {}, h('i', { class: 'dot bank' }), 'Ideas bank'),
+    h('span', {}, h('i', { class: 'dot bank' }), 'Idea'),
   ));
   if (!S.mapEl) S.mapEl = h('div', { class: 'map' });
   wrap.append(S.mapEl);
-  wrap.append(h('p', { class: 'tiny muted', text: 'Tap a pin for the day and directions. Drive times in the plan are from Fremont and approximate.' }));
+  wrap.append(h('p', { class: 'tiny muted', text: 'Tap a pin for details. Things far apart are best on different days.' }));
   setTimeout(drawMap, 0);
   return wrap;
 }
@@ -583,14 +711,13 @@ function drawMap() {
   S.mapLayer.clearLayers();
   const pts = [];
   for (const i of Object.values(S.ideas)) {
-    if (typeof i.lat !== 'number' || typeof i.lng !== 'number') continue;
-    const kind = i.chosen ? 'chosen' : i.day ? 'option' : 'bank';
-    const color = kind === 'chosen' ? '#b3261e' : kind === 'option' ? '#1d6b4f' : '#c9961a';
-    const m = L.circleMarker([i.lat, i.lng], { radius: kind === 'chosen' ? 10 : 8, color: '#fff', weight: 2, fillColor: color, fillOpacity: 0.95 });
+    if (!hasPos(i)) continue;
+    const planned = !!i.day;
+    const m = L.circleMarker([i.lat, i.lng], { radius: planned ? 11 : 8, color: '#fff', weight: 2, fillColor: planned ? '#B0172E' : '#C9961A', fillOpacity: 0.95 });
     const pop = h('div', { class: 'pop' },
       h('strong', { text: `${i.emoji || '📍'} ${i.name}` }), h('br'),
-      h('span', { text: i.day ? `${dayLabel(i.day)}${i.chosen ? ' · in the plan' : ' · option'}` : 'Ideas bank' }), h('br'),
-      i.mapq ? h('a', { href: `https://www.google.com/maps/dir/?api=1&destination=${encodeURIComponent(i.mapq)}`, target: '_blank', rel: 'noopener', text: '🧭 Directions' }) : null,
+      h('span', { text: planned ? `${dayLabel(i.day)} · ${(SLOTS[i.slot] || SLOTS.allday).label}` : 'Idea – not in the plan yet' }), h('br'),
+      h('button', { class: 'linkish', text: 'More details', onclick: () => detailSheet(i) }),
     );
     m.bindPopup(pop);
     m.addTo(S.mapLayer);
@@ -618,13 +745,10 @@ function infoView() {
     ),
     h('section', { class: 'card' },
       h('h2', { text: '🌦️ Weather in Fremont' }),
-      haveWeather ? h('div', { class: 'wx-list' }, tripDays.map(d => h('p', { class: 'wx-row' }, h('span', { text: dayLabel(d.date) }), weatherChip(d.date) || h('span', { class: 'muted', text: '–' }))))
+      haveWeather ? h('div', { class: 'wx-list' }, tripDays.map(d => { const w = weatherText(d.date); return h('p', { class: 'wx-row' }, h('span', { text: dayLabel(d.date) }), h('span', { text: w ? `${w.ic} ${w.text}` : '–' })); }))
         : h('p', { class: 'muted', text: 'The forecast appears here about two weeks before each day.' }),
     ),
-    h('section', { class: 'card' },
-      h('h2', { text: '🧳 Packing tips' }),
-      h('ul', { class: 'tips' }, PACKING.map(p => h('li', { text: p }))),
-    ),
+    h('section', { class: 'card' }, h('h2', { text: '🧳 Packing tips' }), h('ul', { class: 'tips' }, PACKING.map(p => h('li', { text: p })))),
     h('section', { class: 'card' },
       h('h2', { text: '🕘 Recent changes' }),
       S.log.length ? h('ul', { class: 'log' }, S.log.map(e => h('li', {}, h('strong', { text: e.who || 'Someone' }), ' ', e.text || '', h('span', { class: 'tiny muted', text: ' · ' + timeAgo(toDate(e.at)) })))) : h('p', { class: 'muted', text: 'No changes yet.' }),
@@ -632,9 +756,10 @@ function infoView() {
     h('section', { class: 'card' },
       h('h2', { text: '🙋 How this works' }),
       h('ul', { class: 'tips' },
-        h('li', { text: 'Each day has options. Tap ✓ Choose to put one in the plan.' }),
-        h('li', { text: 'Use "Move to…" to shift an idea to a different day or back to the ideas bank.' }),
-        h('li', { text: 'Switch a day between Big day, Easy day and At home to suit how everyone feels.' }),
+        h('li', { text: 'Tap a date door on the Plan to see that day.' }),
+        h('li', { text: 'Each day is a 🚀 Big, 🌿 Easy or 🏠 Home day – change it any time. Ideas that suit the day are shown first.' }),
+        h('li', { text: 'Tap "+ Add something" in a morning, afternoon or evening, or browse Ideas and tap + Add.' }),
+        h('li', { text: 'A ⚠️ note appears if something is closed that day, or if two plans are far apart.' }),
         h('li', { text: 'Everyone sees changes straight away – no need to save or refresh.' }),
       ),
     ),
@@ -644,7 +769,7 @@ function infoView() {
       h('button', { class: 'btn ghost', text: 'Sign out of this device', onclick: () => { if (confirm('Sign out? You will need the family PIN to get back in.')) fb.signOut(); } }),
       h('details', { class: 'danger-zone' },
         h('summary', { text: 'Start again from the original plan' }),
-        h('p', { class: 'muted', text: "This wipes everyone's choices and changes and reloads the plan file. Only use it if something has gone badly wrong." }),
+        h('p', { class: 'muted', text: "This wipes everyone's choices and reloads the plan file. Only use it if something has gone badly wrong." }),
         planFilePicker(() => { S.tab = 'plan'; render(); }, '⚠️ Choose the plan file to start again'),
       ),
     ),
