@@ -35,6 +35,49 @@ const HOME = { lat: 37.5485, lng: -121.9886 }; // Fremont city centre, for weath
 const FAR_KM = 45;
 const HEAVY_IMG = new Set(['cal-academy', 'wine-livermore']); // very large photos – use the illustrated tile
 
+// One-time upgrades: turn family-added ideas into full entries. Public info only.
+const PATCH_IDEAS = [{
+  id: 'crippsmas',
+  match: /cripps/i,
+  data: {
+    name: 'Crippsmas Place lights, Fremont', emoji: '🎄', cat: 'lights', slot: 'evening', fit: ['easy', 'home'],
+    drive: 'In Fremont (Cripps Place / Wellington Place)', kids: true, grownups: true,
+    booking: 'Free – donations to charity welcome',
+    when: 'Lights on about 6–10 PM nightly, through Christmas night',
+    desc: "A Fremont tradition since the 1960s: dozens of neighbouring homes on several streets around Cripps Place and Wellington Place go all-out with lights and giant cartoon cut-outs. It began as a fundraiser for the Leukemia & Lymphoma Society and still raises money for charity. Santa and music visit on some evenings.",
+    tips: ['Walk round rather than drive – it is best on foot with the boys.', 'Candy canes are handed out to visitors.', 'Busiest on weekends close to Christmas – park a street or two away and walk in.', "Check the Crippsmas Place website or Facebook group for Santa and music nights."],
+    url: null, img: null, mapq: 'Wellington Place, Fremont, CA', lat: null, lng: null, suggest: '2026-12-24', order: 50,
+    avail: { to: '2026-12-25', msg: 'is lit until Christmas night (25 Dec)' },
+  },
+}];
+let patching = false;
+async function applyPatches() {
+  if (patching || !S.meta || !S.ideasLoaded) return;
+  const done = S.meta.patches || [];
+  const todo = PATCH_IDEAS.filter(p => !done.includes(p.id));
+  if (!todo.length) return;
+  patching = true;
+  try {
+    for (const p of todo) {
+      const data = { ...p.data };
+      const custom = Object.values(S.ideas).find(i => i.cat === 'custom' && p.match.test(i.name || ''));
+      if (custom) { data.day = custom.day || ''; data.slot = custom.slot || data.slot; data.addedBy = custom.addedBy || null; }
+      else if (!S.ideas[p.id]) { data.day = ''; }
+      else { data.day = S.ideas[p.id].day || ''; }
+      try {
+        const r = await fetch(`https://nominatim.openstreetmap.org/search?format=json&limit=1&countrycodes=us&q=${encodeURIComponent(data.mapq)}`);
+        const j = await r.json();
+        if (j[0]) { data.lat = Number(j[0].lat); data.lng = Number(j[0].lon); }
+      } catch { /* map pin optional */ }
+      await fb.set(`ideas/${p.id}`, data);
+      if (custom) await fb.del(`ideas/${custom.id}`);
+      done.push(p.id);
+      await fb.set('trip/meta', { patches: done });
+    }
+  } catch (e) { console.warn('patch', e); }
+  patching = false;
+}
+
 let fb;
 const S = {
   user: undefined,
@@ -905,12 +948,12 @@ export function start(adapter) {
     S.unsub.forEach(u => { try { u(); } catch { /* ignore */ } });
     S.unsub = [];
     S.user = user || null;
-    S.meta = null; S.metaLoaded = false; S.days = {}; S.ideas = {}; S.log = [];
+    S.meta = null; S.metaLoaded = false; S.days = {}; S.ideas = {}; S.log = []; S.ideasLoaded = false;
     if (user) {
       const onErr = (e) => { console.error(e); toast("Couldn't load the plan – check your connection.", true); };
-      S.unsub.push(fb.watchDoc('trip/meta', (m) => { S.meta = m; S.metaLoaded = true; scheduleRender(); }, onErr));
+      S.unsub.push(fb.watchDoc('trip/meta', (m) => { S.meta = m; S.metaLoaded = true; scheduleRender(); applyPatches(); }, onErr));
       S.unsub.push(fb.watchCol('days', (rows) => { S.days = Object.fromEntries(rows.map(r => [r.id, { ...r, date: r.date || r.id }])); scheduleRender(); }, onErr));
-      S.unsub.push(fb.watchCol('ideas', (rows) => { S.ideas = Object.fromEntries(rows.map(r => [r.id, r])); scheduleRender(); }, onErr));
+      S.unsub.push(fb.watchCol('ideas', (rows) => { S.ideas = Object.fromEntries(rows.map(r => [r.id, r])); S.ideasLoaded = true; scheduleRender(); applyPatches(); }, onErr));
       S.unsub.push(fb.watchCol('log', (rows) => { S.log = rows; scheduleRender(); }, onErr, { orderBy: 'at', dir: 'desc', limit: 40 }));
       loadWeather();
     }
