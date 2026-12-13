@@ -17,7 +17,7 @@ const CATS = {
   trains: { label: 'Trains', icon: '🚂' },
   lights: { label: 'Lights', icon: '✨' },
   sf: { label: 'San Francisco', icon: '🌉' },
-  wine: { label: 'Wine', icon: '🍷' },
+  wine: { label: 'Wine & beer', icon: '🍷' },
   views: { label: 'Views & nature', icon: '🌲' },
   kids: { label: 'Kids & museums', icon: '🧸' },
   local: { label: 'Close to home', icon: '🏡' },
@@ -49,6 +49,32 @@ const PATCH_IDEAS = [{
     url: null, img: null, mapq: 'Wellington Place, Fremont, CA', lat: null, lng: null, suggest: '2026-12-24', order: 50,
     avail: { to: '2026-12-25', msg: 'is lit until Christmas night (25 Dec)' },
   },
+}, {
+  id: 'faction',
+  match: null,
+  data: {
+    name: 'Faction Brewing, Alameda Point', emoji: '🍺', cat: 'wine', slot: 'afternoon', fit: ['easy'],
+    drive: '~40 min (Alameda)', kids: true, grownups: true,
+    booking: 'No booking needed',
+    when: 'Usually Wed–Thu 2–9 PM, Fri–Sat noon–9 PM, Sun noon–7 PM; closed Mon & Tue – check holiday hours',
+    desc: 'A brewery in an old Navy helicopter hangar at Alameda Point, with a huge patio looking straight across the water at the San Francisco skyline and Bay Bridge. Families and kids are welcome – there is room to run and scooter, Skee-Ball, and food trucks.',
+    tips: ['Lovely around sunset (about 5 PM) – the city lights come on across the Bay.', 'Food trucks on site; reports differ on outside food, so check first.', 'Usually closed Mondays and Tuesdays.'],
+    url: 'https://www.factionbrewing.com', img: null, mapq: 'Faction Brewing, 2501 Monarch St, Alameda, CA', lat: null, lng: null, suggest: '2026-12-27', order: 51,
+    avail: { weekdays: { days: [1, 2], msg: 'is usually closed on Mondays and Tuesdays' } },
+  },
+}, {
+  id: 'spark-sj',
+  match: null,
+  data: {
+    name: 'SPARK Social San José (food trucks)', emoji: '🌮', cat: 'local', slot: 'afternoon', fit: ['easy', 'big'],
+    drive: '~25 min (downtown San José, near SAP Center)', kids: true, grownups: true,
+    booking: 'No booking needed',
+    when: 'Lunch and evenings – check opening hours (especially Christmas Eve)',
+    desc: 'An outdoor food truck park near the SAP Center with a rotating line-up of local food trucks, a full bar, mini golf, fire pits and live music. Plenty of choice for everyone and space for the boys.',
+    tips: ['Handy lunch stop on the way to Santa Cruz or Henry Cowell via Highway 17.', 'About a mile from Christmas in the Park – easy to pair for an evening.', 'Fire pits help on a chilly evening.'],
+    url: 'https://sparksocialsf.com/eat-and-drink-san-jose', img: null, mapq: '140 S Montgomery St, San Jose, CA', lat: null, lng: null, suggest: '2026-12-23', order: 52,
+    avail: {},
+  },
 }];
 let patching = false;
 async function applyPatches() {
@@ -60,7 +86,7 @@ async function applyPatches() {
   try {
     for (const p of todo) {
       const data = { ...p.data };
-      const custom = Object.values(S.ideas).find(i => i.cat === 'custom' && p.match.test(i.name || ''));
+      const custom = p.match ? Object.values(S.ideas).find(i => i.cat === 'custom' && p.match.test(i.name || '')) : null;
       if (custom) { data.day = custom.day || ''; data.slot = custom.slot || data.slot; data.addedBy = custom.addedBy || null; }
       else if (!S.ideas[p.id]) { data.day = ''; }
       else { data.day = S.ideas[p.id].day || ''; }
